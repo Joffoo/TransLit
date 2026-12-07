@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { unzipSync, zipSync, strToU8 } from 'fflate';
 import { marked } from 'marked';
 import katex from 'katex';
 import {
@@ -30,7 +31,6 @@ import {
 } from './domMutationEngine';
 import { detectBookLanguage, LanguageDetectionSource } from './languageDetectionService';
 
-// Register LaTeX Math Extension for Marked
 const mathExtension = {
   extensions: [
     {
@@ -97,7 +97,6 @@ const mathExtension = {
 
 marked.use(mathExtension as any);
 
-// Helper to escape XML
 const escapeXml = (unsafe: any): string => {
   if (unsafe === null || unsafe === undefined) return '';
   const str = String(unsafe);
@@ -272,21 +271,17 @@ const STATIC_HANGING_OR_SPECIAL_NO_INDENT_CLASSES = [
   'bilingual-heading'
 ];
 
-/**
- * Builds Pure Heti (赫蹏) + CLREQ-compliant Chinese typography CSS tailored to the EPUB's
- * own classes and optional whole-book semantic role mappings (`bookStyleRoles`).
- * - Inherits host reader ink/paper colors cleanly across light, sepia, green, dark, and E-ink themes.
- * - Uses typography hierarchy (typeface, scale, weight, whitespace) & opacity/alpha gray hairlines instead of hardcoded colors.
- * - Separates genuine headings from bold body/callout paragraphs and preserves bold classes dynamically.
- */
 export function buildAdaptiveChineseTypographyCss(
   originalCssTexts?: string[],
-  bookStyleRoles?: BookStyleRoleMap
+  bookStyleRoles?: BookStyleRoleMap,
+  precomputedProfiles?: Map<string, CssClassProfile>
 ): string {
   const hasProvidedCss = Array.isArray(originalCssTexts);
-  const profiles: Map<string, CssClassProfile> = hasProvidedCss
-    ? parseEpubCssProfiles(originalCssTexts)
-    : new Map<string, CssClassProfile>();
+  const profiles: Map<string, CssClassProfile> = precomputedProfiles
+    ? precomputedProfiles
+    : hasProvidedCss
+      ? parseEpubCssProfiles(originalCssTexts)
+      : new Map<string, CssClassProfile>();
 
   const italicSelectors = new Set<string>(['em', 'i', 'cite']);
   const boldSelectors = new Set<string>(['strong', 'b']);
@@ -1072,11 +1067,6 @@ export const BILINGUAL_EPUB_CSS = `
 
 export const CHINESE_TYPOGRAPHY_ENHANCEMENT_CSS = buildAdaptiveChineseTypographyCss();
 
-/**
- * Strips hardcoded `font-family` declarations from per-chapter `<style>` blocks and
- * `<body style="...">` attributes in Chinese EPUB exports so e-readers can apply
- * user-selected fonts to body text while preserving external CSS role fonts (e.g. KaiTi).
- */
 export function stripInlineFontFamilyForChineseEpub(xhtml: string): string {
   if (!xhtml) return xhtml;
   let updated = xhtml.replace(
@@ -1139,7 +1129,6 @@ export function splitMarkdownIntoBlocks(markdown: string): MarkdownBlock[] {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // Fenced code blocks
     if (/^```/.test(trimmed)) {
       if (inFencedCode) {
         currentLines.push(line);
@@ -1160,34 +1149,29 @@ export function splitMarkdownIntoBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Blank line terminates current block
     if (!trimmed) {
       flush();
       continue;
     }
 
-    // Headings
     if (/^#{1,6}\s+/.test(trimmed)) {
       flush();
       blocks.push(classifyBlock(trimmed, 'heading'));
       continue;
     }
 
-    // Horizontal rules
     if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) {
       flush();
       blocks.push({ type: 'hr', content: trimmed });
       continue;
     }
 
-    // Standalone images: ![alt](url) or <img ... />
     if (/^!\[.*?\]\(.*?\)$/.test(trimmed) || /^<img\b[^>]*\/?>$/i.test(trimmed)) {
       flush();
       blocks.push(classifyBlock(trimmed, 'image'));
       continue;
     }
 
-    // Tables
     if (/^\|/.test(trimmed)) {
       if (currentType !== 'table') {
         flush();
@@ -1197,7 +1181,6 @@ export function splitMarkdownIntoBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Blockquotes
     if (/^>/.test(trimmed)) {
       if (currentType !== 'blockquote') {
         flush();
@@ -1207,7 +1190,6 @@ export function splitMarkdownIntoBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Lists
     if (/^([-*+]|\d+[.)])\s+/.test(trimmed)) {
       if (currentType !== 'list') {
         flush();
@@ -1217,7 +1199,6 @@ export function splitMarkdownIntoBlocks(markdown: string): MarkdownBlock[] {
       continue;
     }
 
-    // Normal paragraph lines
     if (currentType === null) {
       currentType = 'paragraph';
     } else if (currentType !== 'paragraph') {
@@ -1277,109 +1258,128 @@ export interface BilingualPair {
   imageSrc?: string;
 }
 
-function computePairCost(s: MarkdownBlock[], t: MarkdownBlock[]): number {
-  const isS = s.length > 0;
-  const isT = t.length > 0;
+const BLOCK_SLOT_EXTRACT_RE = /(?:\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}|__FN_REF_([A-Za-z0-9_-]+)__|\[\^(?:fn-)?([A-Za-z0-9_-]+)\])/g;
 
-  // Unaligned source block
-  if (isS && !isT) {
-    if (s[0].type === 'image' || s[0].type === 'hr') return 0.5;
-    return 25.0;
+function extractBlockFootnoteSlotIds(content: string): string[] {
+  if (!content || (!content.includes('TRANSLITFNSLOT:') && !content.includes('__FN_REF_') && !content.includes('[^'))) {
+    return [];
+  }
+  const slots: string[] = [];
+  BLOCK_SLOT_EXTRACT_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BLOCK_SLOT_EXTRACT_RE.exec(content)) !== null) {
+    const rawId = match[1] || match[2] || match[3];
+    if (rawId) {
+      slots.push(rawId.replace(/^fn-/, ''));
+    }
+  }
+  return slots.length > 1 ? Array.from(new Set(slots)) : slots;
+}
+
+function computePairCostPrecomputed(
+  sBlocks: MarkdownBlock[],
+  tBlocks: MarkdownBlock[],
+  sSlotsArr: string[][],
+  tSlotsArr: string[][],
+  sStart: number,
+  sCount: number,
+  tStart: number,
+  tCount: number
+): number {
+  if (sCount > 0 && tCount === 0) {
+    const t0 = sBlocks[sStart].type;
+    return t0 === 'image' || t0 === 'hr' ? 0.5 : 25.0;
   }
 
-  // Unaligned target block
-  if (!isS && isT) {
-    if (t[0].type === 'image' || t[0].type === 'hr') return 0.5;
-    return 25.0;
+  if (sCount === 0 && tCount > 0) {
+    const t0 = tBlocks[tStart].type;
+    return t0 === 'image' || t0 === 'hr' ? 0.5 : 25.0;
   }
 
-  if (isS && isT) {
-    const sType = s[0].type;
-    const tType = t[0].type;
+  if (sCount > 0 && tCount > 0) {
+    const sFirst = sBlocks[sStart];
+    const tFirst = tBlocks[tStart];
+    const sType = sFirst.type;
+    const tType = tFirst.type;
 
-    // Both are images: perfect match
     if (sType === 'image' && tType === 'image') return 0;
-    // Both are hr: perfect match
     if (sType === 'hr' && tType === 'hr') return 0;
 
-    // Image/hr paired with text: strictly avoid
     if ((sType === 'image' || sType === 'hr') !== (tType === 'image' || tType === 'hr')) {
       return 1000.0;
     }
 
     let cost = 0;
 
-    // Headings prefer 1-to-1 alignment; also support translated headings where LLM omitted `#` prefixes
-    const hasHeading = s.some((b) => b.type === 'heading') || t.some((b) => b.type === 'heading');
+    let hasHeading = sType === 'heading' || tType === 'heading';
+    if (!hasHeading && sCount === 2 && sBlocks[sStart + 1].type === 'heading') hasHeading = true;
+    if (!hasHeading && tCount === 2 && tBlocks[tStart + 1].type === 'heading') hasHeading = true;
+
     if (hasHeading) {
-      if (s.length === 1 && t.length === 1) {
-        if (s[0].type === 'heading' && t[0].type === 'heading') {
-          let cost = -40.0;
-          if (s[0].level === t[0].level) cost -= 10.0;
-          return cost;
+      if (sCount === 1 && tCount === 1) {
+        if (sType === 'heading' && tType === 'heading') {
+          let hCost = -40.0;
+          if (sFirst.level === tFirst.level) hCost -= 10.0;
+          return hCost;
         }
+        const tTrimmed = tFirst.content.trim();
         if (
-          s[0].type === 'heading' &&
-          t[0].type === 'paragraph' &&
-          !t[0].content.includes('\n') &&
-          t[0].content.trim().length <= 100 &&
-          t[0].content.trim().length <= s[0].content.length * 3 + 30
+          sType === 'heading' &&
+          tType === 'paragraph' &&
+          !tFirst.content.includes('\n') &&
+          tTrimmed.length <= 100 &&
+          tTrimmed.length <= sFirst.content.length * 3 + 30
         ) {
-          const sLen = s[0].content.replace(/^#+\s*/, '').length;
-          const tLen = t[0].content.trim().length;
+          const sLen = sFirst.content.replace(/^#+\s*/, '').length;
+          const tLen = tTrimmed.length;
           const diff = Math.abs(sLen - tLen * 1.8) / Math.max(sLen, 8);
           return -20.0 + Math.min(diff * 4, 10.0);
         }
       }
-      return 1000.0; // Strictly forbid merging heading with body paragraphs, blockquotes, or images
+      return 1000.0;
     }
 
-    // Type compatibility
     const isProse = (type: string) => type === 'paragraph' || type === 'blockquote';
     if (sType !== tType) {
-      if (isProse(sType) && isProse(tType)) {
-        cost += 1.5; // Highly compatible prose (paragraph vs blockquote)
-      } else {
-        cost += 10.0;
-      }
+      cost += isProse(sType) && isProse(tType) ? 1.5 : 10.0;
     }
 
-    // Footnote slot overlap bonus (normalized across {{TRANSLITFNSLOT:...}}, __FN_REF_...__, and [^...])
-    const extractSlots = (blocks: MarkdownBlock[]) => {
-      const slots = new Set<string>();
-      for (const b of blocks) {
-        const re = /(?:\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}|__FN_REF_([A-Za-z0-9_-]+)__|\[\^(?:fn-)?([A-Za-z0-9_-]+)\])/g;
-        let match: RegExpExecArray | null;
-        while ((match = re.exec(b.content)) !== null) {
-          const rawId = match[1] || match[2] || match[3];
-          if (rawId) {
-            slots.add(rawId.replace(/^fn-/, ''));
-          }
+    const s0Slots = sSlotsArr[sStart];
+    const s1Slots = sCount === 2 ? sSlotsArr[sStart + 1] : undefined;
+    const t0Slots = tSlotsArr[tStart];
+    const t1Slots = tCount === 2 ? tSlotsArr[tStart + 1] : undefined;
+    if ((s0Slots.length > 0 || (s1Slots && s1Slots.length > 0)) && (t0Slots.length > 0 || (t1Slots && t1Slots.length > 0))) {
+      let sharedSlots = 0;
+      if (sCount === 1 && tCount === 1) {
+        for (let a = 0; a < s0Slots.length; a++) {
+          if (t0Slots.includes(s0Slots[a])) sharedSlots++;
+        }
+      } else {
+        const sSet = new Set<string>(s0Slots);
+        if (s1Slots) {
+          for (let a = 0; a < s1Slots.length; a++) sSet.add(s1Slots[a]);
+        }
+        const tSet = new Set<string>(t0Slots);
+        if (t1Slots) {
+          for (let a = 0; a < t1Slots.length; a++) tSet.add(t1Slots[a]);
+        }
+        for (const slot of sSet) {
+          if (tSet.has(slot)) sharedSlots++;
         }
       }
-      return slots;
-    };
-    const sSlots = extractSlots(s);
-    const tSlots = extractSlots(t);
-
-    let sharedSlots = 0;
-    for (const slot of sSlots) {
-      if (tSlots.has(slot)) sharedSlots++;
-    }
-    if (sharedSlots > 0) {
-      cost -= sharedSlots * 35.0;
+      if (sharedSlots > 0) {
+        cost -= sharedSlots * 35.0;
+      }
     }
 
-    // Length ratio score (English words to Chinese characters: ~1.8 chars/char)
-    const sLen = s.reduce((sum, b) => sum + b.content.length, 0);
-    const tLen = t.reduce((sum, b) => sum + b.content.length, 0);
+    const sLen = sFirst.content.length + (sCount === 2 ? sBlocks[sStart + 1].content.length : 0);
+    const tLen = tFirst.content.length + (tCount === 2 ? tBlocks[tStart + 1].content.length : 0);
     const diff = Math.abs(sLen - tLen * 1.8) / Math.max(sLen, 15);
     cost += Math.min(diff * 6, 20.0);
 
-    // Prefer 1-to-1: reward 1-to-1, penalize 1-to-2 or 2-to-1
-    if (s.length === 1 && t.length === 1) {
+    if (sCount === 1 && tCount === 1) {
       cost -= 5.0;
-    } else if (s.length > 1 || t.length > 1) {
+    } else if (sCount > 1 || tCount > 1) {
       cost += 12.0;
     }
 
@@ -1414,58 +1414,94 @@ export function alignMarkdownBlocks(
     }));
   }
 
-  const dp: Array<Array<{ cost: number; prevI: number; prevJ: number; sCount: number; tCount: number }>> = [];
-  for (let i = 0; i <= N; i++) {
-    dp[i] = [];
-    for (let j = 0; j <= M; j++) {
-      dp[i][j] = { cost: Infinity, prevI: -1, prevJ: -1, sCount: 0, tCount: 0 };
-    }
+  const sSlotsArr: string[][] = new Array(N);
+  for (let i = 0; i < N; i++) {
+    sSlotsArr[i] = extractBlockFootnoteSlotIds(sourceBlocks[i].content);
+  }
+  const tSlotsArr: string[][] = new Array(M);
+  for (let j = 0; j < M; j++) {
+    tSlotsArr[j] = extractBlockFootnoteSlotIds(targetBlocks[j].content);
   }
 
-  dp[0][0] = { cost: 0, prevI: -1, prevJ: -1, sCount: 0, tCount: 0 };
+  const cols = M + 1;
+  const totalStates = (N + 1) * cols;
+  const dpCost = new Float64Array(totalStates).fill(Infinity);
+  const dpPrevI = new Int32Array(totalStates).fill(-1);
+  const dpPrevJ = new Int32Array(totalStates).fill(-1);
+  const dpSCount = new Uint8Array(totalStates);
+  const dpTCount = new Uint8Array(totalStates);
+  dpCost[0] = 0;
+
+  const useBand = N > 64 && M > 64;
+  const halfBand = useBand ? Math.max(48, Math.abs(N - M) + 24) : M;
 
   for (let i = 0; i <= N; i++) {
-    for (let j = 0; j <= M; j++) {
-      const currentCost = dp[i][j].cost;
+    const rowOffset = i * cols;
+    const center = useBand ? Math.floor((i * M) / N) : 0;
+    const jMin = useBand ? Math.max(0, center - halfBand) : 0;
+    const jMax = useBand ? Math.min(M, center + halfBand) : M;
+
+    for (let j = jMin; j <= jMax; j++) {
+      const currentCost = dpCost[rowOffset + j];
       if (currentCost === Infinity) continue;
 
-      // Transition 1: 1-to-1
       if (i + 1 <= N && j + 1 <= M) {
-        const c = currentCost + computePairCost([sourceBlocks[i]], [targetBlocks[j]]);
-        if (c < dp[i + 1][j + 1].cost) {
-          dp[i + 1][j + 1] = { cost: c, prevI: i, prevJ: j, sCount: 1, tCount: 1 };
+        const c = currentCost + computePairCostPrecomputed(sourceBlocks, targetBlocks, sSlotsArr, tSlotsArr, i, 1, j, 1);
+        const nextIdx = (i + 1) * cols + (j + 1);
+        if (c < dpCost[nextIdx]) {
+          dpCost[nextIdx] = c;
+          dpPrevI[nextIdx] = i;
+          dpPrevJ[nextIdx] = j;
+          dpSCount[nextIdx] = 1;
+          dpTCount[nextIdx] = 1;
         }
       }
 
-      // Transition 2: 1-to-2 (source split into 2 target blocks)
       if (i + 1 <= N && j + 2 <= M) {
-        const c = currentCost + computePairCost([sourceBlocks[i]], [targetBlocks[j], targetBlocks[j + 1]]);
-        if (c < dp[i + 1][j + 2].cost) {
-          dp[i + 1][j + 2] = { cost: c, prevI: i, prevJ: j, sCount: 1, tCount: 2 };
+        const c = currentCost + computePairCostPrecomputed(sourceBlocks, targetBlocks, sSlotsArr, tSlotsArr, i, 1, j, 2);
+        const nextIdx = (i + 1) * cols + (j + 2);
+        if (c < dpCost[nextIdx]) {
+          dpCost[nextIdx] = c;
+          dpPrevI[nextIdx] = i;
+          dpPrevJ[nextIdx] = j;
+          dpSCount[nextIdx] = 1;
+          dpTCount[nextIdx] = 2;
         }
       }
 
-      // Transition 3: 2-to-1 (2 source blocks merged into 1 target block)
       if (i + 2 <= N && j + 1 <= M) {
-        const c = currentCost + computePairCost([sourceBlocks[i], sourceBlocks[i + 1]], [targetBlocks[j]]);
-        if (c < dp[i + 2][j + 1].cost) {
-          dp[i + 2][j + 1] = { cost: c, prevI: i, prevJ: j, sCount: 2, tCount: 1 };
+        const c = currentCost + computePairCostPrecomputed(sourceBlocks, targetBlocks, sSlotsArr, tSlotsArr, i, 2, j, 1);
+        const nextIdx = (i + 2) * cols + (j + 1);
+        if (c < dpCost[nextIdx]) {
+          dpCost[nextIdx] = c;
+          dpPrevI[nextIdx] = i;
+          dpPrevJ[nextIdx] = j;
+          dpSCount[nextIdx] = 2;
+          dpTCount[nextIdx] = 1;
         }
       }
 
-      // Transition 4: standalone source
       if (i + 1 <= N) {
-        const c = currentCost + computePairCost([sourceBlocks[i]], []);
-        if (c < dp[i + 1][j].cost) {
-          dp[i + 1][j] = { cost: c, prevI: i, prevJ: j, sCount: 1, tCount: 0 };
+        const c = currentCost + computePairCostPrecomputed(sourceBlocks, targetBlocks, sSlotsArr, tSlotsArr, i, 1, j, 0);
+        const nextIdx = (i + 1) * cols + j;
+        if (c < dpCost[nextIdx]) {
+          dpCost[nextIdx] = c;
+          dpPrevI[nextIdx] = i;
+          dpPrevJ[nextIdx] = j;
+          dpSCount[nextIdx] = 1;
+          dpTCount[nextIdx] = 0;
         }
       }
 
-      // Transition 5: standalone target
       if (j + 1 <= M) {
-        const c = currentCost + computePairCost([], [targetBlocks[j]]);
-        if (c < dp[i][j + 1].cost) {
-          dp[i][j + 1] = { cost: c, prevI: i, prevJ: j, sCount: 0, tCount: 1 };
+        const c = currentCost + computePairCostPrecomputed(sourceBlocks, targetBlocks, sSlotsArr, tSlotsArr, i, 0, j, 1);
+        const nextIdx = rowOffset + (j + 1);
+        if (c < dpCost[nextIdx]) {
+          dpCost[nextIdx] = c;
+          dpPrevI[nextIdx] = i;
+          dpPrevJ[nextIdx] = j;
+          dpSCount[nextIdx] = 0;
+          dpTCount[nextIdx] = 1;
         }
       }
     }
@@ -1476,8 +1512,11 @@ export function alignMarkdownBlocks(
   let currJ = M;
 
   while (currI > 0 || currJ > 0) {
-    const step = dp[currI][currJ];
-    const { prevI, prevJ, sCount, tCount } = step;
+    const stateIdx = currI * cols + currJ;
+    const prevI = dpPrevI[stateIdx];
+    const prevJ = dpPrevJ[stateIdx];
+    const sCount = dpSCount[stateIdx];
+    const tCount = dpTCount[stateIdx];
 
     if (sCount > 0 && tCount > 0) {
       const sSlice = sourceBlocks.slice(prevI, prevI + sCount);
@@ -1533,10 +1572,6 @@ export class EpubService {
   private pageClassifier = new PageClassifier();
   private domMutationEngine = new DomMutationEngine();
 
-  /**
-   * Refreshes a chapter's translatable payload if it contains legacy Turndown markdown artifacts
-   * (such as `![img]` or `>` blockquote tokens), re-extracting clean payload via DomMutationEngine.
-   */
   public refreshChapterPayloadIfNeeded(
     chapter: Chapter,
     cssProfiles?: Map<string, CssClassProfile>,
@@ -1575,13 +1610,29 @@ export class EpubService {
     detectedLanguage: string;
     detectedLanguageSource: LanguageDetectionSource;
   }> {
-    const zip = new JSZip();
-    const loadedZip = await zip.loadAsync(file as any);
+    let inputBytes: Uint8Array;
+    if (file instanceof Uint8Array) {
+      inputBytes = file;
+    } else if (file instanceof ArrayBuffer) {
+      inputBytes = new Uint8Array(file);
+    } else {
+      inputBytes = new Uint8Array(await (file as Blob).arrayBuffer());
+    }
 
-    const containerFile = loadedZip.file('META-INF/container.xml');
-    if (!containerFile) throw new Error('Invalid EPUB: Missing META-INF/container.xml');
+    const unzipped = unzipSync(inputBytes);
+    const utf8Decoder = new TextDecoder('utf-8');
+    const getEntryBytes = (entryPath: string): Uint8Array | undefined => {
+      if (!entryPath || entryPath.endsWith('/')) return undefined;
+      return unzipped[entryPath];
+    };
+    const readEntryText = (entryPath: string): string | undefined => {
+      const raw = getEntryBytes(entryPath);
+      return raw ? utf8Decoder.decode(raw) : undefined;
+    };
 
-    const containerXml = await containerFile.async('string');
+    const containerXml = readEntryText('META-INF/container.xml');
+    if (!containerXml) throw new Error('Invalid EPUB: Missing META-INF/container.xml');
+
     const containerDoc = parseXmlDocument(containerXml);
     const rootfileNode = containerDoc.querySelector('rootfile');
 
@@ -1589,10 +1640,9 @@ export class EpubService {
     const opfPath = rootfileNode.getAttribute('full-path');
     if (!opfPath) throw new Error('Invalid EPUB: rootfile missing full-path');
 
-    const opfFile = loadedZip.file(opfPath);
-    if (!opfFile) throw new Error(`Invalid EPUB: OPF file not found at ${opfPath}`);
+    const opfXml = readEntryText(opfPath);
+    if (opfXml === undefined) throw new Error(`Invalid EPUB: OPF file not found at ${opfPath}`);
 
-    const opfXml = await opfFile.async('string');
     const opfDoc = parseXmlDocument(opfXml);
 
     const opfLanguage =
@@ -1609,35 +1659,31 @@ export class EpubService {
       {} as Record<string, string>
     );
 
-    // Get list of CSS files and pre-parse EPUB CSS profiles for pseudo-heading detection
     let cssFiles = Array.from(
       opfDoc.querySelectorAll("manifest > item[media-type='text/css']")
     ).map((item) => opfDir + item.getAttribute('href')!);
 
     if (cssFiles.length === 0) {
-      cssFiles = Object.keys(loadedZip.files).filter((p) => /\.css$/i.test(p));
+      cssFiles = Object.keys(unzipped).filter((p) => !p.endsWith('/') && /\.css$/i.test(p));
     }
 
     const rawCssTexts: string[] = [];
     for (const cssPath of cssFiles) {
-      const cssFile = loadedZip.file(cssPath);
-      if (cssFile) {
-        rawCssTexts.push(await cssFile.async('string'));
+      const cssText = readEntryText(cssPath);
+      if (cssText !== undefined) {
+        rawCssTexts.push(cssText);
       }
     }
     const cssProfiles = parseEpubCssProfiles(rawCssTexts);
 
-    // Find Navigation File (NCX or NAV)
     const tocMap: Record<string, string> = {};
     const spine = opfDoc.querySelector('spine');
     const tocId = spine?.getAttribute('toc');
 
-    // Try NCX (EPUB 2/3)
     if (tocId && manifestItems[tocId]) {
       const ncxRelPath = manifestItems[tocId];
-      const ncxFile = loadedZip.file(opfDir + ncxRelPath);
-      if (ncxFile) {
-        const ncxXml = await ncxFile.async('string');
+      const ncxXml = readEntryText(opfDir + ncxRelPath);
+      if (ncxXml !== undefined) {
         const ncxDoc = parseXmlDocument(ncxXml);
         const navPoints = ncxDoc.querySelectorAll('navPoint');
         navPoints.forEach((point) => {
@@ -1652,14 +1698,12 @@ export class EpubService {
       }
     }
 
-    // Try NAV (EPUB 3) if NCX failed or as secondary source
     const navItem = opfDoc.querySelector('manifest > item[properties~="nav"]');
     if (navItem) {
       const navHref = navItem.getAttribute('href');
       if (navHref) {
-        const navFile = loadedZip.file(opfDir + navHref);
-        if (navFile) {
-          const navHtml = await navFile.async('string');
+        const navHtml = readEntryText(opfDir + navHref);
+        if (navHtml !== undefined) {
           const navDoc = parseHtmlDocument(navHtml);
           const links = navDoc.querySelectorAll('nav[epub\\:type~="toc"] a, nav[role="doc-toc"] a, nav#toc a');
           links.forEach((a) => {
@@ -1691,17 +1735,25 @@ export class EpubService {
       coverPath = opfDir + manifestItems[coverId];
     }
 
-    const rawChapters: Chapter[] = [];
+    const chapters: Chapter[] = [];
     const images: Record<string, Blob> = {};
 
-    for (const [path, fileObj] of Object.entries(loadedZip.files)) {
-      if (path.match(/\.(png|jpe?g|gif|svg|webp)$/i)) {
-        const blob = await (fileObj as any).async('blob');
-        images[path] = blob;
+    const getImageMimeType = (p: string): string => {
+      const lower = p.toLowerCase();
+      if (lower.endsWith('.png')) return 'image/png';
+      if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+      if (lower.endsWith('.gif')) return 'image/gif';
+      if (lower.endsWith('.svg')) return 'image/svg+xml';
+      if (lower.endsWith('.webp')) return 'image/webp';
+      return 'application/octet-stream';
+    };
+
+    for (const [entryPath, entryBytes] of Object.entries(unzipped)) {
+      if (!entryPath.endsWith('/') && /\.(png|jpe?g|gif|svg|webp)$/i.test(entryPath)) {
+        images[entryPath] = new Blob([entryBytes.slice()], { type: getImageMimeType(entryPath) });
       }
     }
 
-    // Collect all XHTML/HTML files in manifest for global FootnoteResolver pre-scan
     const allXhtmlFiles: Record<string, string> = {};
     const spineHrefs: string[] = [];
 
@@ -1709,35 +1761,47 @@ export class EpubService {
       const id = ref.getAttribute('idref');
       if (!id || !manifestItems[id]) continue;
       const href = manifestItems[id];
-      const fullPath = opfDir + href;
-      const fileObj = loadedZip.file(fullPath);
-      if (fileObj) {
-        const htmlContent = await fileObj.async('string');
-        allXhtmlFiles[normalizeEpubFilePath(href)] = htmlContent;
-        spineHrefs.push(normalizeEpubFilePath(href));
+      const htmlContent = readEntryText(opfDir + href);
+      if (htmlContent !== undefined) {
+        const norm = normalizeEpubFilePath(href);
+        allXhtmlFiles[norm] = htmlContent;
+        spineHrefs.push(norm);
       }
     }
 
-    // Also include any non-spine manifest XHTML files (e.g., non-linear footnote files)
     for (const [, href] of Object.entries(manifestItems)) {
       if (/\.(xhtml|html|htm|xml)$/i.test(href)) {
         const normHref = normalizeEpubFilePath(href);
         if (!allXhtmlFiles[normHref]) {
-          const fileObj = loadedZip.file(opfDir + href);
-          if (fileObj) {
-            allXhtmlFiles[normHref] = await fileObj.async('string');
+          const htmlContent = readEntryText(opfDir + href);
+          if (htmlContent !== undefined) {
+            allXhtmlFiles[normHref] = htmlContent;
           }
         }
       }
     }
 
-    // Run FootnoteResolver global pre-scan and cross-file link internalization
     const footnoteResolution = this.footnoteResolver.resolveAll(allXhtmlFiles, spineHrefs);
+    const isBrowserEnv = typeof window !== 'undefined' && typeof performance !== 'undefined';
+    let lastYieldAt = isBrowserEnv ? performance.now() : 0;
 
-    // Build chapters from spine
+    const isGarbageTitle = (raw: string) => {
+      if (!raw) return true;
+      const systemPattern =
+        /^(part|page|item|file|xhtml|html|untitled|chapter|section|p|id|img|image|text|body|nav)\s?_?\d*$/i;
+      const isSlugOrCode =
+        /^[a-z0-9]+[_-][a-z0-9_-]*$/i.test(raw) || /^[a-z]+\d+$/i.test(raw);
+      const isFileFormat =
+        raw.toLowerCase().includes('.xhtml') || raw.toLowerCase().includes('.html');
+      const isJustNumbers = /^\d+$/.test(raw);
+      return (systemPattern.test(raw) || isSlugOrCode || isFileFormat || isJustNumbers) && raw.length < 20;
+    };
+
     for (const ref of spineRefs) {
-      // Yield to the browser event loop so UI never freezes on large books
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (isBrowserEnv && performance.now() - lastYieldAt > 24) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        lastYieldAt = performance.now();
+      }
 
       const id = ref.getAttribute('idref');
       if (!id || !manifestItems[id]) continue;
@@ -1754,27 +1818,13 @@ export class EpubService {
       let title = '';
       let isTocPoint = false;
 
-      // 1. Try TOC Map first
       if (tocMap[href] || tocMap[normHref]) {
         title = tocMap[href] || tocMap[normHref];
         isTocPoint = true;
       }
 
-      // 2. If not in TOC, check headings, aria-label, or <title> in content
       if (!title) {
         const headings = doc.querySelectorAll('h1, h2, h3');
-        const isGarbageTitle = (raw: string) => {
-          if (!raw) return true;
-          const systemPattern =
-            /^(part|page|item|file|xhtml|html|untitled|chapter|section|p|id|img|image|text|body|nav)\s?_?\d*$/i;
-          const isSlugOrCode =
-            /^[a-z0-9]+[_-][a-z0-9_-]*$/i.test(raw) || /^[a-z]+\d+$/i.test(raw);
-          const isFileFormat =
-            raw.toLowerCase().includes('.xhtml') || raw.toLowerCase().includes('.html');
-          const isJustNumbers = /^\d+$/.test(raw);
-          return (systemPattern.test(raw) || isSlugOrCode || isFileFormat || isJustNumbers) && raw.length < 20;
-        };
-
         if (headings.length > 0) {
           const headTitle = getCleanElementText(headings[0]).replace(/[\s\u00a0]+/g, ' ').trim();
           if (!isGarbageTitle(headTitle)) {
@@ -1828,45 +1878,41 @@ export class EpubService {
         }
       }
 
-      // 3. Fallback: try first paragraph snippet or assign Section N
       if (!title) {
         const firstP = doc.querySelector('p')?.textContent?.trim().replace(/\s+/g, ' ') || '';
         if (firstP && firstP.length >= 3 && firstP.length <= 40) {
           title = firstP;
         } else {
-          title = rawChapters.length === 0 ? 'Front Matter' : `Section ${rawChapters.length + 1}`;
+          title = chapters.length === 0 ? 'Front Matter' : `Section ${chapters.length + 1}`;
         }
       }
 
       const internalizedNotes = chapterRes ? chapterRes.internalizedFootnotes : {};
-      const domExtraction = this.domMutationEngine.extractTranslatablePayload(
-        effectiveHtml,
-        internalizedNotes,
-        cssProfiles
-      );
-      const markdown = domExtraction.payloadText || '';
       const isFootnoteSource = footnoteResolution.footnoteSourceFiles.has(normHref);
-
-      rawChapters.push({
+      const rawChapter: Chapter = {
         id,
-        index: rawChapters.length,
+        index: chapters.length,
         fileName: href,
         title,
         content: effectiveHtml,
-        markdown,
-        slottedMarkdown: markdown,
+        markdown: '',
+        slottedMarkdown: '',
         isTocPoint,
         isFootnoteSource,
         isSystemProtected: isFootnoteSource,
         internalizedFootnotes: internalizedNotes
-      });
+      };
+      const classified = this.pageClassifier.classifyChapterLocal(rawChapter, isFootnoteSource, doc);
+      const domExtraction = this.domMutationEngine.extractTranslatablePayloadFromDoc(
+        doc,
+        internalizedNotes,
+        cssProfiles
+      );
+      const markdown = domExtraction.payloadText || '';
+      classified.markdown = markdown;
+      classified.slottedMarkdown = markdown;
+      chapters.push(classified);
     }
-
-    // Run Stage 1 of Two-Stage Page Classifier (Zero-latency local rules)
-    const chapters = this.pageClassifier.classifyChaptersLocal(
-      rawChapters,
-      footnoteResolution.footnoteSourceFiles
-    );
 
     const detected = detectBookLanguage(chapters, opfLanguage);
 
@@ -1883,9 +1929,6 @@ export class EpubService {
     };
   }
 
-  /**
-   * Renders a bilingual chapter with paragraph-level alignment between source and target markdown.
-   */
   public async renderBilingualChapterEpub3Html(
     markdownContent: string,
     internalizedFootnotes: Record<string, FootnoteNode> = {},
@@ -1898,7 +1941,6 @@ export class EpubService {
     let targetContent = markdownContent || '';
     let sourceContent = sourceMarkdownWithSlots || '';
 
-    // Extract inline footnote definitions from targetContent
     const inlineTranslatedNotes: Record<string, string> = { ...translatedFootnotes };
     targetContent = targetContent.replace(
       /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi,
@@ -1936,20 +1978,17 @@ export class EpubService {
       }
     }
 
-    // Clean sourceContent tags as well
     sourceContent = sourceContent
       .replace(/(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi, '')
       .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
       .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '');
 
-    // Validate and repair slots if source is available, and restore missing `#` heading prefixes
     if (sourceContent) {
       const repaired = validateAndRepairSlots(sourceContent, targetContent);
       targetContent = repaired.repairedText;
       targetContent = restoreHeadingPrefixesFromSource(sourceContent, targetContent);
     }
 
-    // Protect __FN_REF_{id}__ tokens in both target and source
     targetContent = targetContent.replace(
       /__FN_REF_([A-Za-z0-9_-]+?)__/g,
       (_, id) => `{{TRANSLITFNSLOT:${id}}}`
@@ -1959,7 +1998,6 @@ export class EpubService {
       (_, id) => `{{TRANSLITFNSLOT:${id}}}`
     );
 
-    // If source and target are identical or source is empty, fall back to standard rendering
     if (!sourceContent.trim() || sourceContent.trim() === targetContent.trim()) {
       return this.renderChapterEpub3Html(
         targetContent,
@@ -2015,7 +2053,6 @@ export class EpubService {
         const refIdAttr = prevCount === 0 ? `fnref-src-${id}` : `fnref-src-${id}-${prevCount + 1}`;
 
         if (wereadMode) {
-          // Source block uses original English footnote text
           const rawNoteText =
             internalizedFootnotes[id]?.plainText ||
             internalizedFootnotes[`fn-${id}`]?.plainText ||
@@ -2046,7 +2083,6 @@ export class EpubService {
         const refIdAttr = prevCount === 0 ? `fnref-${id}` : `fnref-${id}-${prevCount + 1}`;
 
         if (wereadMode) {
-          // Target block uses translated Chinese footnote text
           const rawNoteText =
             inlineTranslatedNotes[id] ||
             inlineTranslatedNotes[`fn-${id}`] ||
@@ -2127,7 +2163,6 @@ export class EpubService {
         continue;
       }
 
-      // Normal paragraph / blockquote / list / table / code pair
       if (hasSource && hasTarget) {
         const firstHtml = bilingualMode === 'source_first' ? sourceHtml : targetHtml;
         const secondHtml = bilingualMode === 'source_first' ? targetHtml : sourceHtml;
@@ -2149,13 +2184,11 @@ export class EpubService {
 
     let htmlBody = htmlParts.join('\n\n');
 
-    // Append standard EPUB 3 <aside epub:type="footnote" class="footnote-popup"> nodes
     if (orderedIds.length > 0) {
       const asideBlocks: string[] = [];
       for (const id of orderedIds) {
         const displayNum = idToDisplayNumber.get(id)!;
 
-        // Target (translated) footnote aside
         const rawTargetText =
           inlineTranslatedNotes[id] ||
           inlineTranslatedNotes[`fn-${id}`] ||
@@ -2164,7 +2197,6 @@ export class EpubService {
           '';
         asideBlocks.push(buildFootnoteAsideHtml(id, displayNum, rawTargetText, false));
 
-        // Source (original) footnote aside
         const rawSourceText =
           internalizedFootnotes[id]?.plainText ||
           internalizedFootnotes[`fn-${id}`]?.plainText ||
@@ -2179,10 +2211,6 @@ export class EpubService {
     return htmlBody;
   }
 
-  /**
-   * Renders translated Markdown (containing __FN_REF_{id}__ slots) and translated footnotes
-   * into standard EPUB 3 HTML with `<a epub:type="noteref">` and `<aside epub:type="footnote">`.
-   */
   public async renderChapterEpub3Html(
     markdownContent: string,
     internalizedFootnotes: Record<string, FootnoteNode> = {},
@@ -2206,7 +2234,6 @@ export class EpubService {
 
     let contentToUse = markdownContent || '';
 
-    // Extract any inline [FN_DEF:id]...[/FN_DEF] or [^id]: ... if present in markdownContent
     const inlineTranslatedNotes: Record<string, string> = { ...translatedFootnotes };
     contentToUse = contentToUse.replace(
       /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi,
@@ -2221,7 +2248,6 @@ export class EpubService {
       .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
       .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '');
 
-    // Also capture any markdown footnote definition lines [^id]: ... or 【^id】： ... (multiline supported)
     contentToUse = contentToUse.replace(
       /(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g,
       (_, rawId, defText) => {
@@ -2245,7 +2271,6 @@ export class EpubService {
       }
     }
 
-    // Validate and repair slots if sourceMarkdownWithSlots is available, and restore headings / Heti typography
     if (sourceMarkdownWithSlots) {
       const repaired = validateAndRepairSlots(sourceMarkdownWithSlots, contentToUse);
       contentToUse = repaired.repairedText;
@@ -2253,14 +2278,11 @@ export class EpubService {
     }
     contentToUse = applyHetiTextTypography(contentToUse);
 
-    // Protect __FN_REF_{id}__ tokens from Marked's __bold__ / _italic_ parser by temporarily
-    // replacing them with underscore-free placeholder tokens before running marked()
     contentToUse = contentToUse.replace(
       /__FN_REF_([A-Za-z0-9_-]+?)__/g,
       (_, id) => `{{TRANSLITFNSLOT:${id}}}`
     );
 
-    // Structure-aware line joining
     const isTableRow = (line: string) => /^\|/.test(line);
     const isListItem = (line: string) => /^[-*+]\s|^\d+[.)]\s/.test(line);
     const trimmedLines = contentToUse
@@ -2298,7 +2320,6 @@ export class EpubService {
         attrs.trim().endsWith('/') ? match : `<img${attrs}/>`
       );
 
-    // Replace @@TRANSLIT_FN_SLOT_{id}@@ (and any legacy [^id]) with EPUB 3 noteref anchors
     const orderedIds: string[] = [];
     const idToDisplayNumber = new Map<string, number>();
     const idCitationCount = new Map<string, number>();
@@ -2352,7 +2373,6 @@ export class EpubService {
       replaceSlotWithNoteref
     );
 
-    // Append standard EPUB 3 <aside epub:type="footnote" class="footnote-popup"> nodes
     if (orderedIds.length > 0) {
       const asideBlocks: string[] = [];
       for (const id of orderedIds) {
@@ -2372,9 +2392,6 @@ export class EpubService {
     return htmlBody;
   }
 
-  /**
-   * Ensures an XHTML string declares `xmlns:epub="http://www.idpf.org/2007/ops"` on `<html>`.
-   */
   public ensureEpub3XhtmlNamespace(xhtml: string): string {
     if (/\bxmlns:epub\s*=/i.test(xhtml)) {
       return xhtml;
@@ -2385,6 +2402,693 @@ export class EpubService {
       });
     }
     return `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n<body>\n${xhtml}\n</body>\n</html>`;
+  }
+
+  private static readonly BINARY_MEDIA_EXT_RE =
+    /\.(png|jpe?g|gif|webp|avif|woff2?|ttf|otf|eot|mp3|mp4|m4a|ogg|webm|pdf|zip)$/i;
+
+  private ensureOpfEpub3Metadata(opfXml: string, includeWeReadNote: boolean): string {
+    let updated = opfXml.replace(
+      /(<package\b[^>]*\bversion=["'])2\.0(["'][^>]*>)/i,
+      '$13.0$2'
+    );
+    if (!updated.includes('xmlns:epub=')) {
+      updated = updated.replace(
+        /<package\b([^>]*)>/i,
+        '<package$1 xmlns:epub="http://www.idpf.org/2007/ops">'
+      );
+    }
+    if (!updated.includes('dcterms:modified')) {
+      const nowUtc = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
+      updated = updated.replace(
+        /<\/metadata>/i,
+        `    <meta property="dcterms:modified">${nowUtc}</meta>\n  </metadata>`
+      );
+    }
+    if (includeWeReadNote && !updated.includes('Images/note.png')) {
+      updated = updated.replace(
+        /<\/manifest>/i,
+        '    <item id="qqreader_note_png" href="Images/note.png" media-type="image/png"/>\n  </manifest>'
+      );
+    }
+    return updated;
+  }
+
+  private applyOpfTitleAndLanguage(
+    opfXml: string,
+    title: string,
+    isChinese: boolean,
+    bilingualMode: BilingualMode,
+    wereadMode: boolean
+  ): string {
+    let opfContent = opfXml;
+    const titlePattern = /<dc:title\b([^>]*)>[\s\S]*?<\/dc:title>/i;
+    const cleanTitle = title.replace(/【TransLit.*?】$/, '').trim();
+    const safeTitle = escapeXml(cleanTitle);
+    let titleSuffix = '【TransLit】';
+    if (wereadMode) {
+      if (bilingualMode === 'source_first') {
+        titleSuffix = '【TransLit-双语-原文在前-微信专版】';
+      } else if (bilingualMode === 'target_first') {
+        titleSuffix = '【TransLit-双语-译文在前-微信专版】';
+      } else {
+        titleSuffix = '【TransLit-微信专版】';
+      }
+    } else {
+      if (bilingualMode === 'source_first') {
+        titleSuffix = '【TransLit-双语-原文在前】';
+      } else if (bilingualMode === 'target_first') {
+        titleSuffix = '【TransLit-双语-译文在前】';
+      } else {
+        titleSuffix = '【TransLit】';
+      }
+    }
+    const fullBookTitle = `${safeTitle}${titleSuffix}`;
+    if (titlePattern.test(opfContent)) {
+      opfContent = opfContent.replace(
+        titlePattern,
+        `<dc:title$1>${fullBookTitle}</dc:title>`
+      );
+    }
+
+    const langPattern = /<dc:language\b([^>]*)>[\s\S]*?<\/dc:language>/i;
+    if (langPattern.test(opfContent)) {
+      opfContent = opfContent.replace(
+        langPattern,
+        `<dc:language$1>${isChinese ? 'zh' : 'en'}</dc:language>`
+      );
+    }
+    return opfContent;
+  }
+
+  private decodeNoteIconBytes(): Uint8Array {
+    const binaryString = atob(NOTE_ICON_BASE64);
+    const notePngBytes = new Uint8Array(binaryString.length);
+    for (let i = 0; i < binaryString.length; i++) {
+      notePngBytes[i] = binaryString.charCodeAt(i);
+    }
+    return notePngBytes;
+  }
+
+  private async renderSingleChapterForExport(
+    ch: Chapter,
+    originalXhtml: string,
+    _opfDir: string,
+    cssProfiles: Map<string, CssClassProfile>,
+    bookStyleRoles: BookStyleRoleMap | undefined,
+    isChinese: boolean,
+    bilingualMode: BilingualMode,
+    wereadMode: boolean,
+    hasGeneratedCss: boolean
+  ): Promise<string | null> {
+    const attachGeneratedCssLink = (xhtml: string, relHref: string): string => {
+      if (!hasGeneratedCss || xhtml.includes('translit.css')) return xhtml;
+      const linkTag = `<link rel="stylesheet" type="text/css" href="${relHref}"/>`;
+      if (/<\/head>/i.test(xhtml)) {
+        return xhtml.replace(/<\/head>/i, `  ${linkTag}\n</head>`);
+      }
+      if (/<body\b[^>]*>/i.test(xhtml)) {
+        return xhtml.replace(/<body\b[^>]*>/i, (m) => `<head>\n  ${linkTag}\n</head>\n${m}`);
+      }
+      return xhtml;
+    };
+
+    const depth = ch.fileName.split('/').length - 1;
+    const cssRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'translit.css';
+
+    if (
+      ch.isFootnoteSource ||
+      ch.classification?.disposition === 'system_footnote_source'
+    ) {
+      return attachGeneratedCssLink(
+        this.ensureEpub3XhtmlNamespace(
+          this.footnoteResolver.createZeroOffsetPlaceholder(originalXhtml, ch.fileName)
+        ),
+        cssRelPath
+      );
+    }
+
+    const hasTranslation =
+      !ch.isReference && Boolean(ch.translatedMarkdown || ch.proofreadMarkdown);
+    const hasFootnotesToInternalize = Boolean(
+      ch.internalizedFootnotes && Object.keys(ch.internalizedFootnotes).length > 0
+    );
+
+    if (ch.isReference && !hasFootnotesToInternalize) {
+      return null;
+    }
+
+    if (!hasTranslation && !hasFootnotesToInternalize && !ch.markdown) {
+      return null;
+    }
+
+    const contentToUse = ch.isReference
+      ? ch.slottedMarkdown || ch.markdown || ''
+      : ch.proofreadMarkdown || ch.translatedMarkdown || ch.slottedMarkdown || ch.markdown || '';
+
+    const chapterBilingualMode = hasTranslation ? bilingualMode : 'none';
+    const imagesRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'Images/';
+    const baseDomXhtml = ch.content && /<[a-z][\s\S]*>/i.test(ch.content) ? ch.content : originalXhtml;
+
+    const mutatedRes = this.domMutationEngine.mutateDomInPlaceWithStats(baseDomXhtml, contentToUse, {
+      internalizedFootnotes: ch.internalizedFootnotes || {},
+      translatedFootnotes: ch.isReference ? {} : (ch.translatedFootnotes || {}),
+      sourcePayloadWithSlots: ch.slottedMarkdown || ch.markdown,
+      bilingualMode: chapterBilingualMode,
+      wereadMode,
+      imagesRelPath,
+      cssProfiles,
+      bookStyleRoles,
+      applyChineseTypography: hasTranslation && isChinese
+    });
+
+    const htmlBody =
+      mutatedRes.leafCount > 0
+        ? mutatedRes.html
+        : await this.renderChapterEpub3Html(
+            contentToUse,
+            ch.internalizedFootnotes || {},
+            ch.isReference ? {} : (ch.translatedFootnotes || {}),
+            ch.slottedMarkdown || ch.markdown,
+            chapterBilingualMode,
+            wereadMode,
+            imagesRelPath
+          );
+
+    let newXhtml = this.ensureEpub3XhtmlNamespace(originalXhtml);
+    if (newXhtml.match(/<body[^>]*>/i)) {
+      newXhtml = newXhtml.replace(/<body[^>]*>([\s\S]*)<\/body>/i, () => {
+        const bodyTagMatch = newXhtml.match(/<body[^>]*>/i);
+        const bodyTag = bodyTagMatch ? bodyTagMatch[0] : '<body>';
+        return `${bodyTag}\n${htmlBody}\n</body>`;
+      });
+    } else {
+      newXhtml = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n<body>\n${htmlBody}\n</body>\n</html>`;
+    }
+
+    newXhtml = attachGeneratedCssLink(newXhtml, cssRelPath);
+    if (isChinese) {
+      newXhtml = stripInlineFontFamilyForChineseEpub(newXhtml);
+    }
+    newXhtml = convertLatexInTextToSvg(newXhtml);
+    newXhtml = convertMathElementsInXhtmlToSvg(newXhtml);
+    return newXhtml;
+  }
+
+  public async generateEpubVariantsFromBuffer(
+    chapters: Chapter[],
+    zipBuffer: ArrayBuffer | Uint8Array,
+    opfPath: string,
+    opfDir: string,
+    cssFiles: string[],
+    title: string,
+    targetLanguage: string = 'English',
+    cssOverrides?: string,
+    excludeFileNames?: string[],
+    variants: Array<{ mode: BilingualMode; wereadMode: boolean; suffix: string }> = [
+      { mode: 'none', wereadMode: true, suffix: '' }
+    ],
+    bookStyleRoles?: BookStyleRoleMap
+  ): Promise<Array<{ mode: BilingualMode; wereadMode: boolean; suffix: string; data: Uint8Array }>> {
+    const isChinese = targetLanguage.toLowerCase().includes('chinese');
+    const rawBytes = zipBuffer instanceof Uint8Array ? zipBuffer : new Uint8Array(zipBuffer);
+    const baseEntries = unzipSync(rawBytes);
+    const utf8Decoder = new TextDecoder('utf-8');
+
+    const textOverrides: Record<string, string> = {};
+    const removedPaths = new Set<string>();
+
+    const readText = (path: string): string | undefined => {
+      if (removedPaths.has(path)) return undefined;
+      if (Object.prototype.hasOwnProperty.call(textOverrides, path)) return textOverrides[path];
+      const bytes = baseEntries[path];
+      return bytes ? utf8Decoder.decode(bytes) : undefined;
+    };
+
+    const footnoteSourceFileSet = new Set<string>();
+    for (const ch of chapters) {
+      if (
+        ch.isFootnoteSource ||
+        ch.classification?.disposition === 'system_footnote_source'
+      ) {
+        footnoteSourceFileSet.add(ch.fileName);
+        footnoteSourceFileSet.add(normalizeEpubFilePath(ch.fileName));
+      }
+    }
+
+    const initialOpf = readText(opfPath);
+    if (initialOpf !== undefined) {
+      textOverrides[opfPath] = this.ensureOpfEpub3Metadata(initialOpf, false);
+    }
+
+    const safeExcludeFileNames = (excludeFileNames || []).filter(
+      (fn) =>
+        !footnoteSourceFileSet.has(fn) &&
+        !footnoteSourceFileSet.has(normalizeEpubFilePath(fn))
+    );
+
+    if (safeExcludeFileNames.length > 0) {
+      const currentOpf = readText(opfPath);
+      if (currentOpf !== undefined) {
+        const opfDoc = parseXmlDocument(currentOpf);
+        const normalizeExcludePath = (raw: string): string => {
+          let decoded = raw.split('#')[0];
+          try {
+            decoded = decodeURIComponent(decoded);
+          } catch {
+          }
+          return normalizeEpubFilePath(decoded);
+        };
+        const excludeSet = new Set(safeExcludeFileNames.map(normalizeExcludePath));
+        const idsToRemove = new Set<string>();
+        let ncxHref: string | null = null;
+        let navHref: string | null = null;
+
+        for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
+          if (item.localName === 'item') {
+            const href = item.getAttribute('href');
+            const id = item.getAttribute('id');
+            const properties = item.getAttribute('properties');
+
+            if (href && id && excludeSet.has(normalizeExcludePath(href))) {
+              idsToRemove.add(id);
+              item.remove();
+              removedPaths.add(opfDir + href);
+              removedPaths.add(opfDir + normalizeExcludePath(href));
+            }
+
+            if (properties && properties.split(/\s+/).includes('nav')) {
+              navHref = href;
+            }
+          }
+        }
+
+        let tocId: string | null = null;
+        for (const ref of Array.from(opfDoc.querySelectorAll('*'))) {
+          if (ref.localName === 'spine') {
+            tocId = ref.getAttribute('toc');
+          } else if (ref.localName === 'itemref') {
+            const idref = ref.getAttribute('idref');
+            if (idref && idsToRemove.has(idref)) {
+              ref.remove();
+            }
+          }
+        }
+
+        if (tocId) {
+          for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
+            if (item.localName === 'item' && item.getAttribute('id') === tocId) {
+              ncxHref = item.getAttribute('href');
+              break;
+            }
+          }
+        }
+
+        const isExcluded = (link: string | null, baseDocHref: string | null) => {
+          if (!link) return false;
+          const resolvedLink = baseDocHref
+            ? normalizeEpubFilePath(resolveRelativeEpubHref(baseDocHref, link).filePath)
+            : normalizeExcludePath(link);
+          const baseLink = normalizeExcludePath(link);
+          for (const ex of excludeSet) {
+            if (ex === resolvedLink) return true;
+            if (!baseDocHref && (ex === baseLink || ex.endsWith('/' + baseLink) || baseLink.endsWith('/' + ex))) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        textOverrides[opfPath] = this.ensureOpfEpub3Metadata(serializeXmlNode(opfDoc), false);
+
+        if (ncxHref) {
+          const ncxPath = opfDir + ncxHref;
+          const ncxContent = readText(ncxPath);
+          if (ncxContent !== undefined) {
+            const ncxDoc = parseXmlDocument(ncxContent);
+            for (const el of Array.from(ncxDoc.querySelectorAll('*')).reverse()) {
+              if (el.localName === 'navPoint') {
+                let contentNode: Element | null = null;
+                for (const child of Array.from(el.children)) {
+                  if (child.localName === 'content') {
+                    contentNode = child;
+                    break;
+                  }
+                }
+                if (contentNode && isExcluded(contentNode.getAttribute('src'), ncxHref)) {
+                  const childNavPoints = Array.from(el.children).filter(
+                    (c) => c.localName === 'navPoint'
+                  );
+                  for (const child of childNavPoints) {
+                    if (el.parentElement) el.parentElement.insertBefore(child, el);
+                  }
+                  el.remove();
+                }
+              }
+            }
+            textOverrides[ncxPath] = serializeXmlNode(ncxDoc);
+          }
+        }
+
+        if (navHref) {
+          const navPath = opfDir + navHref;
+          const navContent = readText(navPath);
+          if (navContent !== undefined) {
+            const navDoc = parseXmlDocument(navContent);
+            for (const el of Array.from(navDoc.querySelectorAll('*')).reverse()) {
+              if (el.localName === 'a' && isExcluded(el.getAttribute('href'), navHref)) {
+                let li: Element | null = el;
+                while (li && li.localName !== 'li') {
+                  li = li.parentElement;
+                }
+                if (li) {
+                  const childOls = Array.from(li.children).filter(
+                    (c) => c.localName === 'ol'
+                  );
+                  for (const ol of childOls) {
+                    const childLis = Array.from(ol.children).filter(
+                      (c) => c.localName === 'li'
+                    );
+                    for (const childLi of childLis) {
+                      if (li.parentElement) li.parentElement.insertBefore(childLi, li);
+                    }
+                  }
+                  li.remove();
+                }
+              }
+            }
+            textOverrides[navPath] = serializeXmlNode(navDoc);
+          }
+        }
+      }
+    }
+
+    const cssEntries: Array<{ path: string; origCss: string }> = [];
+    if (cssFiles && cssFiles.length > 0) {
+      for (const cssPath of cssFiles) {
+        cssEntries.push({ path: cssPath, origCss: readText(cssPath) ?? '' });
+      }
+    } else {
+      const commonCssPaths = [
+        'css/styles.css',
+        'OEBPS/css/styles.css',
+        'stylesheet.css',
+        'styles.css'
+      ];
+      for (const p of commonCssPaths) {
+        const targetPath = baseEntries[p] ? p : opfDir + p;
+        const cssText = readText(targetPath);
+        if (cssText !== undefined) {
+          cssEntries.push({ path: targetPath, origCss: cssText });
+        }
+      }
+    }
+
+    const originalCssTexts = cssEntries.map((e) => e.origCss).filter((t) => t.trim().length > 0);
+    if (originalCssTexts.length === 0) {
+      for (const ch of chapters) {
+        if (!ch.content) continue;
+        const styleMatches = ch.content.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi);
+        for (const m of styleMatches) {
+          if (m[1]?.trim()) originalCssTexts.push(m[1]);
+        }
+      }
+    }
+
+    const cssProfiles = parseEpubCssProfiles(originalCssTexts);
+    const adaptiveEnhancementCss = isChinese
+      ? buildAdaptiveChineseTypographyCss(
+          originalCssTexts.length > 0 ? originalCssTexts : undefined,
+          bookStyleRoles,
+          cssProfiles
+        )
+      : '';
+
+    const buildCssForMode = (origCss: string, mode: BilingualMode): string => {
+      let finalCss = cssOverrides ? cssOverrides : (isChinese ? adaptiveEnhancementCss : origCss);
+      if (!finalCss.includes('.footnote-popup')) {
+        finalCss += `\n\n/* TransLit Footnote Popup Styles */\n${EPUB3_POPUP_FOOTNOTE_CSS}`;
+      }
+      if (mode === 'source_first' || mode === 'target_first') {
+        if (!finalCss.includes('.bilingual-pair')) {
+          finalCss += `\n\n/* TransLit Bilingual Alignment Styles */\n${BILINGUAL_EPUB_CSS}`;
+        }
+      }
+      return finalCss;
+    };
+
+    const hasGeneratedCss = cssEntries.length === 0 && buildCssForMode('', 'none').trim().length > 0;
+    if (hasGeneratedCss) {
+      const curOpf = readText(opfPath);
+      if (curOpf !== undefined && !/href=["']translit\.css["']/i.test(curOpf)) {
+        textOverrides[opfPath] = curOpf.replace(
+          /<\/manifest>/i,
+          '    <item id="translit_generated_css" href="translit.css" media-type="text/css"/>\n  </manifest>'
+        );
+      }
+    }
+
+    const notePngBytes = variants.some((v) => v.wereadMode) ? this.decodeNoteIconBytes() : null;
+    const chapterCache = new Map<string, Uint8Array | null>();
+
+    const wrapBodyAsFullXhtml = (
+      originalXhtml: string,
+      htmlBody: string,
+      cssRelPath: string
+    ): string => {
+      let newXhtml = this.ensureEpub3XhtmlNamespace(originalXhtml);
+      if (newXhtml.match(/<body[^>]*>/i)) {
+        newXhtml = newXhtml.replace(/<body[^>]*>([\s\S]*)<\/body>/i, () => {
+          const bodyTagMatch = newXhtml.match(/<body[^>]*>/i);
+          const bodyTag = bodyTagMatch ? bodyTagMatch[0] : '<body>';
+          return `${bodyTag}\n${htmlBody}\n</body>`;
+        });
+      } else {
+        newXhtml = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n<body>\n${htmlBody}\n</body>\n</html>`;
+      }
+      if (hasGeneratedCss && !newXhtml.includes('translit.css')) {
+        const linkTag = `<link rel="stylesheet" type="text/css" href="${cssRelPath}"/>`;
+        if (/<\/head>/i.test(newXhtml)) {
+          newXhtml = newXhtml.replace(/<\/head>/i, `  ${linkTag}\n</head>`);
+        } else if (/<body\b[^>]*>/i.test(newXhtml)) {
+          newXhtml = newXhtml.replace(/<body\b[^>]*>/i, (m) => `<head>\n  ${linkTag}\n</head>\n${m}`);
+        }
+      }
+      if (isChinese) {
+        newXhtml = stripInlineFontFamilyForChineseEpub(newXhtml);
+      }
+      newXhtml = convertLatexInTextToSvg(newXhtml);
+      newXhtml = convertMathElementsInXhtmlToSvg(newXhtml);
+      return newXhtml;
+    };
+
+    for (const ch of chapters) {
+      const fullPath = opfDir + ch.fileName;
+      const originalXhtml = readText(fullPath);
+      if (originalXhtml === undefined) continue;
+
+      const depth = ch.fileName.split('/').length - 1;
+      const cssRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'translit.css';
+
+      if (
+        ch.isFootnoteSource ||
+        ch.classification?.disposition === 'system_footnote_source'
+      ) {
+        let placeholderXhtml = this.ensureEpub3XhtmlNamespace(
+          this.footnoteResolver.createZeroOffsetPlaceholder(originalXhtml, ch.fileName)
+        );
+        if (hasGeneratedCss && !placeholderXhtml.includes('translit.css')) {
+          const linkTag = `<link rel="stylesheet" type="text/css" href="${cssRelPath}"/>`;
+          if (/<\/head>/i.test(placeholderXhtml)) {
+            placeholderXhtml = placeholderXhtml.replace(/<\/head>/i, `  ${linkTag}\n</head>`);
+          } else if (/<body\b[^>]*>/i.test(placeholderXhtml)) {
+            placeholderXhtml = placeholderXhtml.replace(/<body\b[^>]*>/i, (m) => `<head>\n  ${linkTag}\n</head>\n${m}`);
+          }
+        }
+        chapterCache.set(`${fullPath}|fn`, strToU8(placeholderXhtml));
+        continue;
+      }
+
+      const hasTranslation =
+        !ch.isReference && Boolean(ch.translatedMarkdown || ch.proofreadMarkdown);
+      const hasFootnotesToInternalize = Boolean(
+        ch.internalizedFootnotes && Object.keys(ch.internalizedFootnotes).length > 0
+      );
+
+      if (
+        (ch.isReference && !hasFootnotesToInternalize) ||
+        (!hasTranslation && !hasFootnotesToInternalize && !ch.markdown)
+      ) {
+        continue;
+      }
+
+      const contentToUse = ch.isReference
+        ? ch.slottedMarkdown || ch.markdown || ''
+        : ch.proofreadMarkdown || ch.translatedMarkdown || ch.slottedMarkdown || ch.markdown || '';
+      const imagesRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'Images/';
+      const baseDomXhtml = ch.content && /<[a-z][\s\S]*>/i.test(ch.content) ? ch.content : originalXhtml;
+
+      const specSet = new Map<string, { bilingualMode: BilingualMode; wereadMode: boolean }>();
+      for (const v of variants) {
+        const effMode: BilingualMode = hasTranslation ? v.mode : 'none';
+        const k = `${effMode}|${v.wereadMode ? 1 : 0}`;
+        if (!specSet.has(k)) {
+          specSet.set(k, { bilingualMode: effMode, wereadMode: v.wereadMode });
+        }
+      }
+      const uniqueSpecs = Array.from(specSet.values());
+
+      const mutatedMap = this.domMutationEngine.mutateDomForVariants(
+        baseDomXhtml,
+        contentToUse,
+        {
+          internalizedFootnotes: ch.internalizedFootnotes || {},
+          translatedFootnotes: ch.isReference ? {} : (ch.translatedFootnotes || {}),
+          sourcePayloadWithSlots: ch.slottedMarkdown || ch.markdown,
+          imagesRelPath,
+          cssProfiles,
+          bookStyleRoles,
+          applyChineseTypography: hasTranslation && isChinese
+        },
+        uniqueSpecs
+      );
+
+      for (const spec of uniqueSpecs) {
+        const specKey = `${spec.bilingualMode}|${spec.wereadMode ? 1 : 0}`;
+        const mutatedRes = mutatedMap.get(specKey);
+        const htmlBody =
+          mutatedRes && mutatedRes.leafCount > 0
+            ? mutatedRes.html
+            : await this.renderChapterEpub3Html(
+                contentToUse,
+                ch.internalizedFootnotes || {},
+                ch.isReference ? {} : (ch.translatedFootnotes || {}),
+                ch.slottedMarkdown || ch.markdown,
+                spec.bilingualMode,
+                spec.wereadMode,
+                imagesRelPath
+              );
+        const fullXhtml = wrapBodyAsFullXhtml(originalXhtml, htmlBody, cssRelPath);
+        chapterCache.set(`${fullPath}|${specKey}`, strToU8(fullXhtml));
+      }
+    }
+
+    const staticBaseFileEntries: Array<[string, Uint8Array, number]> = [];
+    let mimetypeBytes: Uint8Array | null = null;
+
+    for (const [entryPath, entryBytes] of Object.entries(baseEntries)) {
+      if (entryPath.endsWith('/') || removedPaths.has(entryPath)) continue;
+      if (entryPath === 'mimetype') {
+        mimetypeBytes = entryBytes;
+        continue;
+      }
+      const level = EpubService.BINARY_MEDIA_EXT_RE.test(entryPath) ? 0 : 6;
+      staticBaseFileEntries.push([entryPath, entryBytes, level]);
+    }
+
+    const results: Array<{ mode: BilingualMode; wereadMode: boolean; suffix: string; data: Uint8Array }> = [];
+
+    for (const variant of variants) {
+      const zipInput: Record<string, [Uint8Array, { level: 0 | 6 }]> = {};
+      if (mimetypeBytes) {
+        zipInput['mimetype'] = [mimetypeBytes, { level: 0 }];
+      }
+
+      for (let i = 0; i < staticBaseFileEntries.length; i++) {
+        const [entryPath, entryBytes, level] = staticBaseFileEntries[i];
+        zipInput[entryPath] = [entryBytes, { level: level as 0 | 6 }];
+      }
+
+      for (const [overridePath, overrideText] of Object.entries(textOverrides)) {
+        if (overridePath === opfPath) continue;
+        zipInput[overridePath] = [strToU8(overrideText), { level: 6 }];
+      }
+
+      if (variant.wereadMode && notePngBytes) {
+        zipInput[opfDir + 'Images/note.png'] = [notePngBytes, { level: 0 }];
+      }
+
+      const baseOpf = readText(opfPath);
+      if (baseOpf !== undefined) {
+        let variantOpf = this.ensureOpfEpub3Metadata(baseOpf, variant.wereadMode);
+        variantOpf = this.applyOpfTitleAndLanguage(
+          variantOpf,
+          title,
+          isChinese,
+          variant.mode,
+          variant.wereadMode
+        );
+        zipInput[opfPath] = [strToU8(variantOpf), { level: 6 }];
+      }
+
+      if (cssEntries.length > 0) {
+        for (const entry of cssEntries) {
+          zipInput[entry.path] = [strToU8(buildCssForMode(entry.origCss, variant.mode)), { level: 6 }];
+        }
+      } else if (hasGeneratedCss) {
+        const genCss = buildCssForMode('', variant.mode);
+        if (genCss.trim()) {
+          zipInput[opfDir + 'translit.css'] = [strToU8(genCss), { level: 6 }];
+        }
+      }
+
+      for (const ch of chapters) {
+        const fullPath = opfDir + ch.fileName;
+        const hasTranslation =
+          !ch.isReference && Boolean(ch.translatedMarkdown || ch.proofreadMarkdown);
+        const effMode: BilingualMode = hasTranslation ? variant.mode : 'none';
+        const isFnSrc =
+          ch.isFootnoteSource ||
+          ch.classification?.disposition === 'system_footnote_source';
+        const cacheKey = isFnSrc
+          ? `${fullPath}|fn`
+          : `${fullPath}|${effMode}|${variant.wereadMode ? 1 : 0}`;
+
+        const encodedBytes = chapterCache.get(cacheKey);
+        if (encodedBytes !== undefined && encodedBytes !== null) {
+          zipInput[fullPath] = [encodedBytes, { level: 6 }];
+        }
+      }
+
+      results.push({
+        mode: variant.mode,
+        wereadMode: variant.wereadMode,
+        suffix: variant.suffix,
+        data: zipSync(zipInput)
+      });
+    }
+
+    return results;
+  }
+
+  public async generateEpubFromBuffer(
+    chapters: Chapter[],
+    zipBuffer: ArrayBuffer | Uint8Array,
+    opfPath: string,
+    opfDir: string,
+    cssFiles: string[],
+    title: string,
+    targetLanguage: string = 'English',
+    cssOverrides?: string,
+    excludeFileNames?: string[],
+    bilingualMode: BilingualMode = 'none',
+    wereadMode: boolean = false,
+    bookStyleRoles?: BookStyleRoleMap
+  ): Promise<Blob> {
+    const [variant] = await this.generateEpubVariantsFromBuffer(
+      chapters,
+      zipBuffer,
+      opfPath,
+      opfDir,
+      cssFiles,
+      title,
+      targetLanguage,
+      cssOverrides,
+      excludeFileNames,
+      [{ mode: bilingualMode, wereadMode, suffix: '' }],
+      bookStyleRoles
+    );
+    return new Blob([variant.data.slice()], { type: 'application/epub+zip' });
   }
 
   async generateEpub(
@@ -2404,45 +3108,10 @@ export class EpubService {
     const zip = originalZip;
     const isChinese = targetLanguage.toLowerCase().includes('chinese');
 
-    const ensureOpfEpub3Metadata = (opfXml: string): string => {
-      let updated = opfXml.replace(
-        /(<package\b[^>]*\bversion=["'])2\.0(["'][^>]*>)/i,
-        '$13.0$2'
-      );
-      if (!updated.includes('xmlns:epub=')) {
-        updated = updated.replace(
-          /<package\b([^>]*)>/i,
-          '<package$1 xmlns:epub="http://www.idpf.org/2007/ops">'
-        );
-      }
-      if (!updated.includes('dcterms:modified')) {
-        const nowUtc = new Date().toISOString().replace(/\.\d+Z$/, 'Z');
-        updated = updated.replace(
-          /<\/metadata>/i,
-          `    <meta property="dcterms:modified">${nowUtc}</meta>\n  </metadata>`
-        );
-      }
-      if (wereadMode && !updated.includes('Images/note.png')) {
-        updated = updated.replace(
-          /<\/manifest>/i,
-          '    <item id="qqreader_note_png" href="Images/note.png" media-type="image/png"/>\n  </manifest>'
-        );
-      }
-      return updated;
-    };
-
-    // Add WeChat Reading note icon to ZIP if wereadMode is enabled
     if (wereadMode) {
-      const noteFullPath = opfDir + 'Images/note.png';
-      const binaryString = atob(NOTE_ICON_BASE64);
-      const notePngBytes = new Uint8Array(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) {
-        notePngBytes[i] = binaryString.charCodeAt(i);
-      }
-      zip.file(noteFullPath, notePngBytes);
+      zip.file(opfDir + 'Images/note.png', this.decodeNoteIconBytes(), { compression: 'STORE' });
     }
 
-    // Collect standalone footnote source files so they are NEVER deleted (0-Offset guarantee)
     const footnoteSourceFileSet = new Set<string>();
     for (const ch of chapters) {
       if (
@@ -2454,52 +3123,19 @@ export class EpubService {
       }
     }
 
-    // 1. Update title, language, and upgrade OPF version to EPUB 3.0
     const opfFile = zip.file(opfPath);
     if (opfFile) {
-      let opfContent = ensureOpfEpub3Metadata(await opfFile.async('string'));
-
-      const titlePattern = /<dc:title\b([^>]*)>[\s\S]*?<\/dc:title>/i;
-      const cleanTitle = title.replace(/【TransLit.*?】$/, '').trim();
-      const safeTitle = escapeXml(cleanTitle);
-      let titleSuffix = '【TransLit】';
-      if (wereadMode) {
-        if (bilingualMode === 'source_first') {
-          titleSuffix = '【TransLit-双语-原文在前-微信专版】';
-        } else if (bilingualMode === 'target_first') {
-          titleSuffix = '【TransLit-双语-译文在前-微信专版】';
-        } else {
-          titleSuffix = '【TransLit-微信专版】';
-        }
-      } else {
-        if (bilingualMode === 'source_first') {
-          titleSuffix = '【TransLit-双语-原文在前】';
-        } else if (bilingualMode === 'target_first') {
-          titleSuffix = '【TransLit-双语-译文在前】';
-        } else {
-          titleSuffix = '【TransLit】';
-        }
-      }
-      const fullBookTitle = `${safeTitle}${titleSuffix}`;
-      if (titlePattern.test(opfContent)) {
-        opfContent = opfContent.replace(
-          titlePattern,
-          `<dc:title$1>${fullBookTitle}</dc:title>`
-        );
-      }
-
-      const langPattern = /<dc:language\b([^>]*)>[\s\S]*?<\/dc:language>/i;
-      if (langPattern.test(opfContent)) {
-        opfContent = opfContent.replace(
-          langPattern,
-          `<dc:language$1>${isChinese ? 'zh' : 'en'}</dc:language>`
-        );
-      }
-
+      let opfContent = this.ensureOpfEpub3Metadata(await opfFile.async('string'), wereadMode);
+      opfContent = this.applyOpfTitleAndLanguage(
+        opfContent,
+        title,
+        isChinese,
+        bilingualMode,
+        wereadMode
+      );
       zip.file(opfPath, opfContent);
     }
 
-    // 1b. Remove excluded chapters (ONLY user-skipped pages, NEVER standalone footnote source files)
     const safeExcludeFileNames = (excludeFileNames || []).filter(
       (fn) =>
         !footnoteSourceFileSet.has(fn) &&
@@ -2516,7 +3152,6 @@ export class EpubService {
           try {
             decoded = decodeURIComponent(decoded);
           } catch {
-            // ignore
           }
           return normalizeEpubFilePath(decoded);
         };
@@ -2588,10 +3223,9 @@ export class EpubService {
           return false;
         };
 
-        const serializedOpf = ensureOpfEpub3Metadata(serializeXmlNode(opfDoc));
+        const serializedOpf = this.ensureOpfEpub3Metadata(serializeXmlNode(opfDoc), wereadMode);
         zip.file(opfPath, serializedOpf);
 
-        // Clean up EPUB2 NCX
         if (ncxHref) {
           const ncxPath = opfDir + ncxHref;
           const ncxFile = zip.file(ncxPath);
@@ -2622,7 +3256,6 @@ export class EpubService {
           }
         }
 
-        // Clean up EPUB3 NAV
         if (navHref) {
           const navPath = opfDir + navHref;
           const navFile = zip.file(navPath);
@@ -2659,7 +3292,6 @@ export class EpubService {
       }
     }
 
-    // 2. Collect original CSS files, profile book classes, and mount adaptive Heti + TransLit styles
     const cssEntries: Array<{ path: string; origCss: string }> = [];
     if (cssFiles && cssFiles.length > 0) {
       for (const cssPath of cssFiles) {
@@ -2699,13 +3331,12 @@ export class EpubService {
     const adaptiveEnhancementCss = isChinese
       ? buildAdaptiveChineseTypographyCss(
           originalCssTexts.length > 0 ? originalCssTexts : undefined,
-          bookStyleRoles
+          bookStyleRoles,
+          cssProfiles
         )
       : '';
 
     const enhanceOriginalCss = (origCss: string): string => {
-      // For Chinese output: replace publisher CSS with Pure Heti Semantic Preset CSS
-      // (after cssProfiles has already extracted semantic roles) so Calibre/publisher quirks never leak.
       let finalCss = cssOverrides ? cssOverrides : (isChinese ? adaptiveEnhancementCss : origCss);
       if (!finalCss.includes('.footnote-popup')) {
         finalCss += `\n\n/* TransLit Footnote Popup Styles */\n${EPUB3_POPUP_FOOTNOTE_CSS}`;
@@ -2744,115 +3375,32 @@ export class EpubService {
       }
     }
 
-    const attachGeneratedCssLink = (xhtml: string, relHref: string): string => {
-      if (!hasGeneratedCss || xhtml.includes('translit.css')) return xhtml;
-      const linkTag = `<link rel="stylesheet" type="text/css" href="${relHref}"/>`;
-      if (/<\/head>/i.test(xhtml)) {
-        return xhtml.replace(/<\/head>/i, `  ${linkTag}\n</head>`);
-      }
-      if (/<body\b[^>]*>/i.test(xhtml)) {
-        return xhtml.replace(/<body\b[^>]*>/i, (m) => `<head>\n  ${linkTag}\n</head>\n${m}`);
-      }
-      return xhtml;
-    };
+    const xhtmlReads = await Promise.all(
+      chapters.map(async (ch) => {
+        const fullPath = opfDir + ch.fileName;
+        const f = zip.file(fullPath);
+        return f ? { ch, fullPath, originalXhtml: await f.async('string') } : null;
+      })
+    );
 
-    // 3. Mutate DOM of each XHTML chapter in-place (or write 0-Offset placeholder for drained footnote source files)
-    for (const ch of chapters) {
-      const fullPath = opfDir + ch.fileName;
-      const originalXhtmlFile = zip.file(fullPath);
-      if (!originalXhtmlFile) continue;
-
-      const originalXhtml = await originalXhtmlFile.async('string');
-      const depth = ch.fileName.split('/').length - 1;
-      const cssRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'translit.css';
-
-      // 3a. Standalone footnote source file -> write 0-Offset XHTML placeholder
-      if (
-        ch.isFootnoteSource ||
-        ch.classification?.disposition === 'system_footnote_source'
-      ) {
-        const placeholderXhtml = attachGeneratedCssLink(
-          this.ensureEpub3XhtmlNamespace(
-            this.footnoteResolver.createZeroOffsetPlaceholder(originalXhtml, ch.fileName)
-          ),
-          cssRelPath
-        );
-        zip.file(fullPath, placeholderXhtml);
-        continue;
-      }
-
-      const hasTranslation =
-        !ch.isReference && Boolean(ch.translatedMarkdown || ch.proofreadMarkdown);
-      const hasFootnotesToInternalize = Boolean(
-        ch.internalizedFootnotes && Object.keys(ch.internalizedFootnotes).length > 0
-      );
-
-      // Reference chapters (keep original) with no footnotes to internalize preserve original XHTML untouched
-      if (ch.isReference && !hasFootnotesToInternalize) {
-        continue;
-      }
-
-      // If chapter has neither translation nor internalized footnotes nor markdown content, preserve original
-      if (!hasTranslation && !hasFootnotesToInternalize && !ch.markdown) {
-        continue;
-      }
-
-      const contentToUse = ch.isReference
-        ? ch.slottedMarkdown || ch.markdown || ''
-        : ch.proofreadMarkdown || ch.translatedMarkdown || ch.slottedMarkdown || ch.markdown || '';
-
-      // In bilingual mode, if a chapter has no translation, fall back to 'none' mode for that chapter
-      const chapterBilingualMode = hasTranslation ? bilingualMode : 'none';
-
-      const imagesRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'Images/';
-
-      const baseDomXhtml = ch.content && /<[a-z][\s\S]*>/i.test(ch.content) ? ch.content : originalXhtml;
-      const mutatedRes = this.domMutationEngine.mutateDomInPlaceWithStats(baseDomXhtml, contentToUse, {
-        internalizedFootnotes: ch.internalizedFootnotes || {},
-        translatedFootnotes: ch.isReference ? {} : (ch.translatedFootnotes || {}),
-        sourcePayloadWithSlots: ch.slottedMarkdown || ch.markdown,
-        bilingualMode: chapterBilingualMode,
-        wereadMode,
-        imagesRelPath,
+    for (const item of xhtmlReads) {
+      if (!item) continue;
+      const renderedXhtml = await this.renderSingleChapterForExport(
+        item.ch,
+        item.originalXhtml,
+        opfDir,
         cssProfiles,
         bookStyleRoles,
-        applyChineseTypography: hasTranslation && isChinese
-      });
-
-      const htmlBody =
-        mutatedRes.leafCount > 0
-          ? mutatedRes.html
-          : await this.renderChapterEpub3Html(
-              contentToUse,
-              ch.internalizedFootnotes || {},
-              ch.isReference ? {} : (ch.translatedFootnotes || {}),
-              ch.slottedMarkdown || ch.markdown,
-              chapterBilingualMode,
-              wereadMode,
-              imagesRelPath
-            );
-
-      let newXhtml = this.ensureEpub3XhtmlNamespace(originalXhtml);
-      if (newXhtml.match(/<body[^>]*>/i)) {
-        newXhtml = newXhtml.replace(/<body[^>]*>([\s\S]*)<\/body>/i, () => {
-          const bodyTagMatch = newXhtml.match(/<body[^>]*>/i);
-          const bodyTag = bodyTagMatch ? bodyTagMatch[0] : '<body>';
-          return `${bodyTag}\n${htmlBody}\n</body>`;
-        });
-      } else {
-        newXhtml = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n<body>\n${htmlBody}\n</body>\n</html>`;
+        isChinese,
+        bilingualMode,
+        wereadMode,
+        hasGeneratedCss
+      );
+      if (renderedXhtml !== null) {
+        zip.file(item.fullPath, renderedXhtml);
       }
-
-      newXhtml = attachGeneratedCssLink(newXhtml, cssRelPath);
-      if (isChinese) {
-        newXhtml = stripInlineFontFamilyForChineseEpub(newXhtml);
-      }
-      newXhtml = convertLatexInTextToSvg(newXhtml);
-      newXhtml = convertMathElementsInXhtmlToSvg(newXhtml);
-      zip.file(fullPath, newXhtml);
     }
 
-    // Ensure mimetype is the very first entry in the archive and uncompressed (STORE) per OCF spec
     if (zip.file('mimetype')) {
       const mimeText = await zip.file('mimetype')!.async('string');
       zip.remove('mimetype');

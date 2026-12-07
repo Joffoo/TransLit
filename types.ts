@@ -1,4 +1,3 @@
-
 export interface FootnoteNode {
   key: string; // Normalized "fileRelativePath#id"
   sourceFile: string; // File path relative to opfDir
@@ -145,17 +144,17 @@ export enum AppStatus {
   PAUSED = 'PAUSED'
 }
 
+export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
+
 export interface AppConfig {
-  // AI Settings
   apiKey: string;
   baseUrl: string;
   modelName: string;
+  reasoningEffort?: ReasoningEffort;
   
-  // Translation Settings
   sourceLanguage: string;
   additionalContext: string;
   
-  // Toggles
   enableProofreading: boolean;
   useRecommendedPrompts: boolean;
   smartSkip: boolean; // Toggle for skipping non-content pages
@@ -168,6 +167,7 @@ export interface ApiProfile {
   baseUrl: string;
   apiKey: string;
   modelName: string;
+  reasoningEffort?: ReasoningEffort;
   updatedAt: number;
 }
 

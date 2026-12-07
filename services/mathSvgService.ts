@@ -10,6 +10,19 @@ let initialized = false;
 let adaptor: ReturnType<typeof liteAdaptor> | null = null;
 let texDoc: ReturnType<typeof mathjax.document> | null = null;
 let mmlDoc: ReturnType<typeof mathjax.document> | null = null;
+const MAX_MATH_CACHE_ENTRIES = 2048;
+const latexSvgCache = new Map<string, string>();
+const mathMlSvgCache = new Map<string, string>();
+
+function setBoundedCache(cache: Map<string, string>, key: string, value: string): void {
+  if (cache.size >= MAX_MATH_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
 
 function ensureMathJaxInitialized(): void {
   if (initialized) return;
@@ -27,11 +40,6 @@ function ensureMathJaxInitialized(): void {
   initialized = true;
 }
 
-/**
- * Normalizes MathJax <mjx-container> output into a clean, EPUB3-XHTML-valid <svg>
- * (wrapped in <span class="translit-math-block"> when display=true) using `currentColor`
- * and `ex` units so it scales with reader font size and adapts to dark/sepia themes.
- */
 function extractCleanMathSvg(containerHtml: string, display: boolean): string {
   const svgMatch = containerHtml.match(/<svg\b[\s\S]*?<\/svg>/i);
   if (!svgMatch) return '';
@@ -52,8 +60,6 @@ function extractCleanMathSvg(containerHtml: string, display: boolean): string {
     svg = svg.replace(/^<svg\b/i, `<svg class="${roleClass}"`);
   }
 
-  // Ensure XHTML self-closing / valid XML attributes (MathJax liteAdaptor already emits valid XML,
-  // but normalize any stray HTML entities if present).
   svg = svg.replace(/&nbsp;/g, '&#160;');
 
   if (display) {
@@ -62,42 +68,44 @@ function extractCleanMathSvg(containerHtml: string, display: boolean): string {
   return svg;
 }
 
-/**
- * Renders a LaTeX math expression into a self-contained inline or block SVG string.
- */
 export function renderLatexToSvg(tex: string, display: boolean): string {
   const trimmed = (tex || '').trim();
   if (!trimmed) return '';
+  const cacheKey = `${display ? '1' : '0'}:${trimmed}`;
+  const cached = latexSvgCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   try {
     ensureMathJaxInitialized();
     const node = texDoc!.convert(trimmed, { display });
     const html = adaptor!.innerHTML(node);
     const cleaned = extractCleanMathSvg(html, display);
-    return cleaned || (display ? `$$${trimmed}$$` : `$${trimmed}$`);
+    const out = cleaned || (display ? `$$${trimmed}$$` : `$${trimmed}$`);
+    setBoundedCache(latexSvgCache, cacheKey, out);
+    return out;
   } catch (e) {
     console.warn('MathJax TeX->SVG render error:', e);
     return display ? `$$${trimmed}$$` : `$${trimmed}$`;
   }
 }
 
-/**
- * Renders a MathML `<math>...</math>` string into a self-contained inline or block SVG string.
- */
 export function renderMathMlToSvg(mathMl: string, displayOverride?: boolean): string {
   const raw = (mathMl || '').trim();
   if (!raw) return '';
+  const isBlock =
+    displayOverride !== undefined
+      ? displayOverride
+      : /\bdisplay\s*=\s*["']block["']/i.test(raw);
+  const cacheKey = `${isBlock ? '1' : '0'}:${raw}`;
+  const cached = mathMlSvgCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   try {
     ensureMathJaxInitialized();
-    const isBlock =
-      displayOverride !== undefined
-        ? displayOverride
-        : /\bdisplay\s*=\s*["']block["']/i.test(raw);
-
-    // Strip any <annotation> / <annotation-xml> siblings inside <semantics> if needed, or let MathJax MathML handle it
     const node = mmlDoc!.convert(raw, { display: isBlock });
     const html = adaptor!.innerHTML(node);
     const cleaned = extractCleanMathSvg(html, isBlock);
-    return cleaned || raw;
+    const out = cleaned || raw;
+    setBoundedCache(mathMlSvgCache, cacheKey, out);
+    return out;
   } catch (e) {
     console.warn('MathJax MathML->SVG render error:', e);
     return raw;
@@ -117,11 +125,6 @@ function stampMathBlockContainers(xhtml: string): string {
   );
 }
 
-/**
- * Converts any remaining `<math>...</math>` elements inside an XHTML chapter into
- * self-contained EPUB3-compatible `<svg>` elements, and stamps `data-translit-role="math-block"`
- * on `<p>`/`<div>` containers that hold only a block math formula.
- */
 export function convertMathElementsInXhtmlToSvg(xhtml: string): string {
   if (!xhtml || !/<(?:[a-z0-9_-]+:)?math\b/i.test(xhtml)) {
     return stampMathBlockContainers(xhtml);
@@ -141,14 +144,9 @@ export function convertMathElementsInXhtmlToSvg(xhtml: string): string {
   return stampMathBlockContainers(updated);
 }
 
-/**
- * Converts LaTeX `$...$` and `$$...$$` expressions in plain/HTML text segments to SVG
- * while protecting HTML tags, entities, URLs, code blocks, and currency like `$10 and $20`.
- */
 export function convertLatexInTextToSvg(htmlOrText: string): string {
   if (!htmlOrText || !htmlOrText.includes('$')) return htmlOrText;
 
-  // Protect <code>, <pre>, <svg>, <script>, <style>, and existing tags
   const tokenRegex = /(<(?:code|pre|svg|script|style)\b[^>]*>[\s\S]*?<\/(?:code|pre|svg|script|style)>|<[^>]+>)/gi;
   const parts = htmlOrText.split(tokenRegex);
 
@@ -156,12 +154,10 @@ export function convertLatexInTextToSvg(htmlOrText: string): string {
     let seg = parts[i];
     if (!seg || !seg.includes('$')) continue;
 
-    // 1. Block math $$...$$
     seg = seg.replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => {
       return renderLatexToSvg(tex, true);
     });
 
-    // 2. Inline math $...$ with currency guard (no leading/trailing space, not followed by digit)
     seg = seg.replace(/\$(?!\s)([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\d)/g, (_m, tex: string) => {
       return renderLatexToSvg(tex, false);
     });

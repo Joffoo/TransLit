@@ -1,7 +1,6 @@
-
 import React, { useState, useRef, useEffect } from 'react';
-import { Settings, BookA, Sparkles, ScanEye, ChevronDown, ChevronRight, Server, Key, Link as LinkIcon, Cpu, PlugZap, CheckCircle2, XCircle, Globe, Check, FileCheck, RefreshCw, Plus, Copy, Trash2, Eye, EyeOff, Tag } from 'lucide-react';
-import { ApiProfileStore, AppConfig } from '../types';
+import { Settings, BookA, Sparkles, ScanEye, ChevronDown, ChevronRight, Server, Key, Link as LinkIcon, Cpu, Brain, PlugZap, CheckCircle2, XCircle, Globe, Check, FileCheck, RefreshCw, Plus, Copy, Trash2, Eye, EyeOff, Tag } from 'lucide-react';
+import { ApiProfileStore, AppConfig, ReasoningEffort } from '../types';
 import { AiService } from '../services/geminiService';
 import { LanguageDetectionSource } from '../services/languageDetectionService';
 import {
@@ -76,6 +75,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
         modelName: config.modelName,
+        reasoningEffort: config.reasoningEffort,
       });
       saveApiProfileStore(seeded);
       setProfileStore(seeded);
@@ -108,6 +108,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
         baseUrl: effective.baseUrl,
         apiKey: effective.apiKey,
         modelName: effective.modelName,
+        reasoningEffort: effective.reasoningEffort ?? 'default',
       }));
     }
   };
@@ -170,6 +171,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
           baseUrl: config.baseUrl,
           apiKey: config.apiKey,
           modelName: config.modelName,
+          reasoningEffort: config.reasoningEffort,
         });
     commitProfileStore(nextStore, false);
   };
@@ -184,14 +186,19 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
       }
       return next;
     });
-    if (field === 'baseUrl' || field === 'apiKey' || field === 'modelName') {
+    if (field === 'baseUrl' || field === 'apiKey' || field === 'modelName' || field === 'reasoningEffort') {
+      const profileVal =
+        field === 'reasoningEffort' && (value === 'default' || !value)
+          ? undefined
+          : value;
       const patch = activeProfile
-        ? { [field]: value }
+        ? { [field]: profileVal }
         : {
             baseUrl: config.baseUrl,
             apiKey: config.apiKey,
             modelName: config.modelName,
-            [field]: value,
+            reasoningEffort: config.reasoningEffort,
+            [field]: profileVal,
           };
       const nextStore = upsertActiveProfileFromFields(profileStore, patch);
       commitProfileStore(nextStore, false);
@@ -255,7 +262,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
 
       <div className="p-5 space-y-6">
         
-        {/* --- API Settings Section --- */}
         <div>
             <button
                 type="button"
@@ -276,8 +282,8 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
                     }`}>
                       {config.apiKey 
                         ? (activeProfile
-                            ? `${activeProfile.name.trim() || '未命名配置'}${config.modelName ? ` · ${config.modelName}` : ''}`
-                            : (config.modelName ? `${config.modelName} · 已配置` : '已配置密钥'))
+                            ? `${activeProfile.name.trim() || '未命名配置'}${config.modelName ? ` · ${config.modelName}` : ''}${config.reasoningEffort && config.reasoningEffort !== 'default' ? ` · 思考:${config.reasoningEffort}` : ''}`
+                            : (config.modelName ? `${config.modelName}${config.reasoningEffort && config.reasoningEffort !== 'default' ? ` · 思考:${config.reasoningEffort}` : ''} · 已配置` : '已配置密钥'))
                         : (activeProfile ? `${activeProfile.name.trim() || '未命名配置'} · 未填密钥` : '未配置 (点击展开)')
                       }
                     </span>
@@ -290,7 +296,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
             {showApiSettings && (
                 <div className="space-y-6 mb-8 animate-in slide-in-from-top-2">
                     <div className="space-y-4 bg-white p-5 rounded-none border border-black shadow-none">
-                        {/* Saved API Profiles Bar */}
                         <div className="pb-4 border-b border-neutral-200 space-y-2.5">
                             <div className="flex items-center justify-between gap-2">
                                 <label className="text-[10px] font-bold text-black uppercase tracking-widest font-mono">
@@ -461,6 +466,31 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
                             <div>
                                 <div className="flex items-center justify-between mb-2">
                                     <label className="flex items-center gap-2 text-[10px] font-bold text-black uppercase tracking-widest font-mono">
+                                        <Brain className="w-3 h-3"/> 思考强度 (Reasoning Effort)
+                                    </label>
+                                </div>
+                                <select
+                                    aria-label="选择思考强度"
+                                    value={config.reasoningEffort || 'default'}
+                                    onChange={(e) => handleChange('reasoningEffort', e.target.value as ReasoningEffort)}
+                                    disabled={disabled}
+                                    className={`w-full px-3 py-2.5 text-xs rounded-none border border-neutral-300 focus:border-black focus:ring-0 outline-none font-mono text-black bg-white cursor-pointer ${disabled ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                >
+                                    <option value="default">默认（不传参，沿用模型默认）</option>
+                                    <option value="none">关闭 (none)</option>
+                                    <option value="minimal">极低 (minimal)</option>
+                                    <option value="low">低 (low · 推荐翻译)</option>
+                                    <option value="medium">中 (medium)</option>
+                                    <option value="high">高 (high)</option>
+                                </select>
+                                <p className="mt-1.5 text-[10px] text-neutral-500 font-mono leading-relaxed">
+                                    适用于支持 reasoning_effort 的推理模型，翻译建议选 low 或 none；若接口不支持会自动降级重发。
+                                </p>
+                            </div>
+
+                            <div>
+                                <div className="flex items-center justify-between mb-2">
+                                    <label className="flex items-center gap-2 text-[10px] font-bold text-black uppercase tracking-widest font-mono">
                                         <Key className="w-3 h-3"/> 接口密钥
                                     </label>
                                     <button
@@ -485,7 +515,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
                         </div>
                     </div>
 
-                    {/* Test Connection Section - Separated with Divider */}
                     <div className="pt-4 flex flex-col gap-3">
                         <button
                             onClick={handleTestConnection}
@@ -517,9 +546,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
             )}
         </div>
 
-        {/* --- Standard Settings --- */}
         
-        {/* Source Language */}
         <div className="space-y-3">
             <div className="flex items-center justify-between">
               <label className="text-xs font-bold text-black uppercase tracking-widest font-mono">
@@ -597,7 +624,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
             )}
         </div>
 
-          {/* Feature Toggles */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-neutral-50 rounded-none border border-neutral-200 shadow-none transition-all">
             <label className="flex items-center gap-3 p-3 rounded-none bg-white border border-neutral-200 hover:border-black shadow-none transition-all cursor-pointer group" title="初译后执行二轮审校润色（与Lit翻译互斥）">
                 <div className="relative flex items-center shrink-0">
@@ -708,7 +734,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
             </label>
           </div>
 
-        {/* Advanced Prompts Section (Collapsible) */}
         <div className="pt-2">
             <button
                 onClick={() => setShowPrompts(!showPrompts)}

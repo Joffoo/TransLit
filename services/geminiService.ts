@@ -206,11 +206,17 @@ export function canUseSameOriginApiProxy(): boolean {
   return proto === 'http:' || proto === 'https:';
 }
 
+export interface FetchTransportHints {
+  preferDirect?: boolean;
+  resolvedEndpoint?: string;
+}
+
 export async function fetchViaProxyOrDirect(
   targetUrl: string,
-  init: RequestInit
+  init: RequestInit,
+  transportHints?: FetchTransportHints
 ): Promise<Response> {
-  if (!canUseSameOriginApiProxy()) {
+  if (!canUseSameOriginApiProxy() || transportHints?.preferDirect) {
     return fetch(targetUrl, init);
   }
 
@@ -229,17 +235,29 @@ export async function fetchViaProxyOrDirect(
     if (proxyRes.headers.get('x-translit-proxy') === '1') {
       if (proxyRes.status === 502 && proxyRes.headers.get('x-translit-proxy-error') === '1') {
         try {
-          return await fetch(targetUrl, init);
-        } catch {
+          const directRes = await fetch(targetUrl, init);
+          if (transportHints) transportHints.preferDirect = true;
+          return directRes;
+        } catch (directErr: any) {
+          if (init.signal?.aborted || directErr?.name === 'AbortError') {
+            throw directErr;
+          }
           return proxyRes;
         }
       }
       return proxyRes;
     }
 
-    return await fetch(targetUrl, init);
-  } catch {
-    return await fetch(targetUrl, init);
+    const directRes = await fetch(targetUrl, init);
+    if (transportHints) transportHints.preferDirect = true;
+    return directRes;
+  } catch (err: any) {
+    if (init.signal?.aborted || err?.name === 'AbortError') {
+      throw err;
+    }
+    const directRes = await fetch(targetUrl, init);
+    if (transportHints) transportHints.preferDirect = true;
+    return directRes;
   }
 }
 
@@ -550,19 +568,26 @@ export async function consumeChatCompletionResponse(
 
 export async function requestChatCompletionFromCandidates(
   rawBaseUrl: string,
-  init: RequestInit
+  init: RequestInit,
+  transportHints?: FetchTransportHints
 ): Promise<ChatCompletionResult> {
-  const candidates = buildApiEndpointCandidates(rawBaseUrl, 'chat/completions');
-  if (candidates.length === 0) {
+  const rawCandidates = buildApiEndpointCandidates(rawBaseUrl, 'chat/completions');
+  if (rawCandidates.length === 0) {
     throw new Error('Base URL is required.');
   }
+
+  const cachedEndpoint = transportHints?.resolvedEndpoint;
+  const candidates =
+    cachedEndpoint && rawCandidates.includes(cachedEndpoint)
+      ? [cachedEndpoint, ...rawCandidates.filter((u) => u !== cachedEndpoint)]
+      : rawCandidates;
 
   let lastError: Error | null = null;
 
   for (let i = 0; i < candidates.length; i++) {
     const candidateUrl = candidates[i];
     const hasNextCandidate = i < candidates.length - 1;
-    const response = await fetchViaProxyOrDirect(candidateUrl, init);
+    const response = await fetchViaProxyOrDirect(candidateUrl, init, transportHints);
     const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
     if (!response.ok) {
@@ -574,6 +599,9 @@ export async function requestChatCompletionFromCandidates(
       const isRouteMismatchStatus =
         response.status === 404 || response.status === 405 || response.status === 501;
       if (hasNextCandidate && (isRouteMismatchStatus || isHtmlError)) {
+        if (transportHints && transportHints.resolvedEndpoint === candidateUrl) {
+          transportHints.resolvedEndpoint = undefined;
+        }
         lastError = err;
         continue;
       }
@@ -581,9 +609,16 @@ export async function requestChatCompletionFromCandidates(
     }
 
     try {
-      return await consumeChatCompletionResponse(response);
+      const result = await consumeChatCompletionResponse(response);
+      if (transportHints) {
+        transportHints.resolvedEndpoint = candidateUrl;
+      }
+      return result;
     } catch (err: any) {
       if (hasNextCandidate && err instanceof NonJsonResponseError) {
+        if (transportHints && transportHints.resolvedEndpoint === candidateUrl) {
+          transportHints.resolvedEndpoint = undefined;
+        }
         lastError = err;
         continue;
       }
@@ -601,10 +636,15 @@ export class AiService {
   private onUsage?: (usage: TokenUsage) => void;
   private supportsStreamOptions = true;
   private supportsStreaming = true;
+  private supportsReasoningEffort = true;
+  private lastRateLimitAt = 0;
+  private transportHints: FetchTransportHints = {};
+  private abortSignal?: AbortSignal;
 
-  constructor(config: AppConfig, onUsage?: (usage: TokenUsage) => void) {
+  constructor(config: AppConfig, onUsage?: (usage: TokenUsage) => void, abortSignal?: AbortSignal) {
     this.config = config;
     this.onUsage = onUsage;
+    this.abortSignal = abortSignal;
   }
 
   async classifyBookStyles(candidates: BookStyleCandidate[]): Promise<BookStyleRoleMap> {
@@ -684,6 +724,9 @@ export class AiService {
     try {
       return await operation();
     } catch (error: any) {
+      if (this.abortSignal?.aborted || error?.name === 'AbortError') {
+          throw error;
+      }
       if (retries <= 0) {
           throw error;
       }
@@ -720,6 +763,7 @@ export class AiService {
       let nextDelay = delay;
 
       if (isRateLimit) {
+          this.lastRateLimitAt = Date.now();
           nextDelay = Math.max(delay * 1.5, 5000);
           console.warn(`Rate limit exceeded (429). Pausing for ${nextDelay}ms... (${retries} attempts left)`);
       } else {
@@ -727,7 +771,29 @@ export class AiService {
           console.warn(`API call failed. Retrying in ${nextDelay}ms... (${retries} attempts left).`, error);
       }
       
-      await new Promise(resolve => setTimeout(resolve, nextDelay));
+      if (this.abortSignal) {
+        await new Promise<void>((resolve, reject) => {
+          if (this.abortSignal?.aborted) {
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+            return;
+          }
+          const timer = setTimeout(() => {
+            this.abortSignal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, nextDelay);
+          const onAbort = () => {
+            clearTimeout(timer);
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          };
+          this.abortSignal.addEventListener('abort', onAbort, { once: true });
+        });
+      } else {
+        await new Promise(resolve => setTimeout(resolve, nextDelay));
+      }
       return this.retry(operation, retries - 1, nextDelay);
     }
   }
@@ -802,19 +868,50 @@ export class AiService {
 
     let clean = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 
-    let translationMatch = clean.match(/<translation>([\s\S]*?)<\/translation>/i);
-    const glossaryMatch = clean.match(/<glossary>([\s\S]*?)<\/glossary>/i);
+    const outerFenceMatch = clean.match(/^```(?:xml|markdown|md)?\r?\n([\s\S]*?)\r?\n```$/i);
+    if (outerFenceMatch) {
+      clean = outerFenceMatch[1].trim();
+    }
+
+    const extractGlossaryFrom = (source: string): string | undefined => {
+      const normalizedSource = source.replace(/<glossary\b[^>]*\/>/gi, '');
+      const closedRe = /<glossary(?:\s+[^/>]*)?>([\s\S]*?)<\/glossary>/gi;
+      const closedMatches = Array.from(normalizedSource.matchAll(closedRe));
+      const closedParts = closedMatches.map((m) => m[1].trim()).filter(Boolean);
+      const remainingSource = normalizedSource.replace(closedRe, '');
+      const unclosedGlossaryMatch = remainingSource.match(/<glossary(?:\s+[^/>]*)?>([\s\S]*)$/i);
+      if (unclosedGlossaryMatch) {
+        const tail = unclosedGlossaryMatch[1]
+          .replace(/<\/glossary>/gi, '')
+          .replace(/<\/translation(?:_draft)?>\s*$/i, '')
+          .trim();
+        if (tail) {
+          closedParts.push(tail);
+        }
+      }
+      return closedParts.length > 0 ? closedParts.join('\n') : undefined;
+    };
+
+    const stripGlossaryTags = (source: string): string =>
+      source
+        .replace(/<glossary\b[^>]*\/>/gi, '')
+        .replace(/<glossary(?:\s+[^/>]*)?>[\s\S]*?<\/glossary>/gi, '')
+        .replace(/<glossary(?:\s+[^/>]*)?>[\s\S]*$/i, '')
+        .replace(/<\/glossary>/gi, '')
+        .trim();
+
+    const cleanOutsideDraft = clean.replace(/<translation_draft>[\s\S]*?<\/translation_draft>/gi, '');
+    const glossary = extractGlossaryFrom(cleanOutsideDraft) ?? extractGlossaryFrom(clean);
+    const cleanWithoutGlossary = stripGlossaryTags(clean);
+
+    let translationMatch = cleanWithoutGlossary.match(/<translation>([\s\S]*?)<\/translation>/i);
 
     if (!translationMatch) {
-      const unclosedMatch = clean.match(/<translation>([\s\S]*)$/i);
+      const unclosedMatch = cleanWithoutGlossary.match(/<translation>([\s\S]*)$/i);
       if (unclosedMatch) {
-        let content = unclosedMatch[1];
-        if (glossaryMatch) {
-          content = content.replace(/<glossary>[\s\S]*$/i, '');
-        }
-        translationMatch = [unclosedMatch[0], content];
+        translationMatch = [unclosedMatch[0], unclosedMatch[1]];
       } else {
-        const draftMatch = clean.match(/<translation_draft>([\s\S]*?)(?:<\/translation_draft>|$)/i);
+        const draftMatch = cleanWithoutGlossary.match(/<translation_draft>([\s\S]*?)(?:<\/translation_draft>|$)/i);
         if (draftMatch) {
           translationMatch = draftMatch;
         }
@@ -822,7 +919,7 @@ export class AiService {
     }
 
     if (translationMatch) {
-      let translation = translationMatch[1].trim();
+      let translation = stripGlossaryTags(translationMatch[1]);
       
       translation = translation.replace(/^(?:#+\s*|\*+|\[)?第一步[:：\s]*[\s\S]*?(?:#+\s*|\*+|\[)?第二步[:：\s]*[^\n]*\n/i, '').trim();
       translation = translation.replace(/^(?:#+\s*|\*+|\[)?第二步[:：\s]*[^\n]*\n/i, '').trim();
@@ -832,7 +929,7 @@ export class AiService {
 
       const fnDefRegex = /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|(?:<\/translation(?:_draft)?>)|$)/gi;
       let fnMatch: RegExpExecArray | null;
-      while ((fnMatch = fnDefRegex.exec(clean)) !== null) {
+      while ((fnMatch = fnDefRegex.exec(cleanWithoutGlossary)) !== null) {
         const fnId = fnMatch[1].trim();
         const fnBody = fnMatch[2].trim();
         const escapedId = fnId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -844,7 +941,7 @@ export class AiService {
 
       const mdDefRegex = /(?:^|\n)((?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|(?:<\/translation(?:_draft)?>)|$))/g;
       let mdMatch: RegExpExecArray | null;
-      while ((mdMatch = mdDefRegex.exec(clean)) !== null) {
+      while ((mdMatch = mdDefRegex.exec(cleanWithoutGlossary)) !== null) {
         const fullMdBlock = mdMatch[1].trim();
         const mdId = mdMatch[2].trim();
         const escapedId = mdId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -860,19 +957,16 @@ export class AiService {
         translation = `${translation}\n\n${Array.from(salvagedMap.values()).join('\n\n')}`;
       }
 
-      const glossary = glossaryMatch ? glossaryMatch[1].trim() : undefined;
-      return { translation, glossary };
+      return glossary !== undefined ? { translation, glossary } : { translation };
     }
 
-    const codeBlockRegex = /^```(?:markdown|md)?\n([\s\S]*?)\n```$/i;
-    const match = clean.match(codeBlockRegex);
-    if (match) {
-        clean = match[1].trim();
-    }
+    let fallback = cleanWithoutGlossary
+      .replace(/<\/?translation(?:_draft)?>/gi, '')
+      .trim();
 
-    clean = clean.replace(/^(Here is the translation|Sure|Here is the translated content|Here is the proofread version)[^:\n]*:?\s*/i, '');
+    fallback = fallback.replace(/^(Here is the translation|Sure|Here is the translated content|Here is the proofread version)[^:\n]*:?\s*/i, '').trim();
 
-    return { translation: clean.trim() };
+    return glossary !== undefined ? { translation: fallback, glossary } : { translation: fallback };
   }
 
   private async generate(
@@ -880,15 +974,22 @@ export class AiService {
       systemInstruction: string, 
       temperature: number = 0.3
   ): Promise<{ translation: string; glossary?: string; usage?: TokenUsage }> {
-      const STREAM_OPTIONS_REJECT_RE =
-        /stream_options|include_usage|unrecognized.*(?:arg|param|field)|unknown.*(?:arg|param|field)|extra_forbidden|extra inputs are not permitted|additional properties/i;
+      const STREAM_OPTIONS_REJECT_RE = /stream_options|include_usage/i;
+      const REASONING_EFFORT_REJECT_RE =
+        /reasoning_effort|reasoning.*effort|thinking.*(?:not|unsupported)|invalid.*reasoning/i;
+      const GENERIC_UNSUPPORTED_PARAM_RE =
+        /unrecognized.*(?:arg|param|field)|unknown.*(?:arg|param|field)|extra_forbidden|extra inputs are not permitted|additional properties/i;
       const STREAM_REJECT_RE = /\bstream(?:ing)?\b/i;
 
       const operation = async () => {
         if (!this.config.apiKey) throw new Error("API Key is required.");
         if (!this.config.baseUrl) throw new Error("Base URL is required.");
 
-        const buildInit = (useStream: boolean, useStreamOptions: boolean): RequestInit => {
+        const buildInit = (
+          useStream: boolean,
+          useStreamOptions: boolean,
+          useReasoningEffort: boolean
+        ): RequestInit => {
           const body: Record<string, unknown> = {
             model: this.config.modelName,
             messages: [
@@ -897,6 +998,10 @@ export class AiService {
             ],
             temperature: temperature
           };
+          const effort = this.config.reasoningEffort;
+          if (useReasoningEffort && effort && effort !== 'default') {
+            body.reasoning_effort = effort;
+          }
           if (useStream) {
             body.stream = true;
             if (useStreamOptions) {
@@ -912,58 +1017,70 @@ export class AiService {
             headers["Accept"] = "text/event-stream, application/json";
           }
 
-          return {
+          const init: RequestInit = {
             method: "POST",
             headers,
             body: JSON.stringify(body)
           };
+          if (this.abortSignal) {
+            init.signal = this.abortSignal;
+          }
+          return init;
         };
 
-        let result: ChatCompletionResult;
-        try {
-          result = await requestChatCompletionFromCandidates(
-            this.config.baseUrl,
-            buildInit(this.supportsStreaming, this.supportsStreamOptions)
-          );
-        } catch (err: any) {
-          const status = typeof err?.status === 'number' ? err.status : undefined;
-          const msg = String(err?.message || err || '');
-          const isBadParamStatus = status === 400 || status === 422;
+        let result!: ChatCompletionResult;
+        let useStream = this.supportsStreaming;
+        let useStreamOptions = this.supportsStreamOptions;
+        let useReasoningEffort = this.supportsReasoningEffort;
 
-          if (
-            isBadParamStatus &&
-            this.supportsStreaming &&
-            this.supportsStreamOptions &&
-            STREAM_OPTIONS_REJECT_RE.test(msg)
-          ) {
-            try {
-              result = await requestChatCompletionFromCandidates(
-                this.config.baseUrl,
-                buildInit(true, false)
-              );
-              this.supportsStreamOptions = false;
-            } catch (err2: any) {
-              const status2 = typeof err2?.status === 'number' ? err2.status : undefined;
-              const msg2 = String(err2?.message || err2 || '');
-              if ((status2 === 400 || status2 === 422) && STREAM_REJECT_RE.test(msg2)) {
-                result = await requestChatCompletionFromCandidates(
-                  this.config.baseUrl,
-                  buildInit(false, false)
-                );
-                this.supportsStreaming = false;
-                this.supportsStreamOptions = false;
-              } else {
-                throw err2;
-              }
-            }
-          } else if (isBadParamStatus && this.supportsStreaming && STREAM_REJECT_RE.test(msg)) {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
             result = await requestChatCompletionFromCandidates(
               this.config.baseUrl,
-              buildInit(false, false)
+              buildInit(useStream, useStreamOptions, useReasoningEffort),
+              this.transportHints
             );
-            this.supportsStreaming = false;
-            this.supportsStreamOptions = false;
-          } else {
+            break;
+          } catch (err: any) {
+            if (this.abortSignal?.aborted || err?.name === 'AbortError') {
+              throw err;
+            }
+            const status = typeof err?.status === 'number' ? err.status : undefined;
+            const msg = String(err?.message || err || '');
+            const isBadParamStatus = status === 400 || status === 422;
+            if (!isBadParamStatus || attempt === 3) {
+              throw err;
+            }
+
+            if (useReasoningEffort && this.config.reasoningEffort && this.config.reasoningEffort !== 'default' && REASONING_EFFORT_REJECT_RE.test(msg)) {
+              useReasoningEffort = false;
+              this.supportsReasoningEffort = false;
+              continue;
+            }
+            if (useStream && useStreamOptions && STREAM_OPTIONS_REJECT_RE.test(msg)) {
+              useStreamOptions = false;
+              this.supportsStreamOptions = false;
+              continue;
+            }
+            if (useStream && STREAM_REJECT_RE.test(msg)) {
+              useStream = false;
+              useStreamOptions = false;
+              this.supportsStreaming = false;
+              this.supportsStreamOptions = false;
+              continue;
+            }
+            if (GENERIC_UNSUPPORTED_PARAM_RE.test(msg)) {
+              if (useStream && useStreamOptions) {
+                useStreamOptions = false;
+                this.supportsStreamOptions = false;
+                continue;
+              }
+              if (useReasoningEffort && this.config.reasoningEffort && this.config.reasoningEffort !== 'default') {
+                useReasoningEffort = false;
+                this.supportsReasoningEffort = false;
+                continue;
+              }
+            }
             throw err;
           }
         }
@@ -1083,8 +1200,17 @@ export class AiService {
     const normalizedChunks = chunks.map(c => normalizeTextForGlossarySearch(c));
     const lowerChunks = normalizedChunks.map(c => c.toLowerCase());
     const chunkSlotIds = chunks.map(c => extractFootnoteSlots(c));
-    const rawFullPosterior = fullPosteriorText ? normalizeTextForGlossarySearch(fullPosteriorText).trim() : "";
-    const lowerFullPosterior = rawFullPosterior.toLowerCase();
+    let rawFullPosteriorCache: string | null = null;
+    let lowerFullPosteriorCache: string | null = null;
+    const getFullPosteriorStrings = () => {
+      if (rawFullPosteriorCache === null) {
+        rawFullPosteriorCache = fullPosteriorText
+          ? normalizeTextForGlossarySearch(fullPosteriorText).trim()
+          : '';
+        lowerFullPosteriorCache = rawFullPosteriorCache.toLowerCase();
+      }
+      return { raw: rawFullPosteriorCache, lower: lowerFullPosteriorCache! };
+    };
     const translatedChunks: string[] = [...existingChunks];
     const chapterTranslatedFootnotes: Record<string, string> = {};
     const chapterDriftFixes: GlossaryDriftFix[] = [];
@@ -1125,8 +1251,14 @@ export class AiService {
     const baseSystemInstruction = `${systemInstruction}\n\n${TRANSLATION_PROMPT_NOTES}${glossaryPart}\n\n${formatInstruction}`;
 
     const translateChunk = async (i: number) => {
-        if (i > 0) {
+        if (this.abortSignal?.aborted) {
+            throw new Error("PAUSE_SIGNAL");
+        }
+        if (i > 0 && this.lastRateLimitAt > 0 && (Date.now() - this.lastRateLimitAt) < 60000) {
             await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        if (this.abortSignal?.aborted) {
+            throw new Error("PAUSE_SIGNAL");
         }
 
         const chunk = chunks[i];
@@ -1347,14 +1479,26 @@ export class AiService {
                     }
                 }
 
-                const rawChapterPosteriorParts = [
-                    ...normalizedChunks.slice(i + 1),
-                    ...posteriorChapterFnTexts
-                ].filter(Boolean);
-                const rawChapterPosterior = rawChapterPosteriorParts.join('\n');
-                const lowerChapterPosterior = posteriorChapterFnTexts.length > 0
-                    ? rawChapterPosterior.toLowerCase()
-                    : lowerChunks.slice(i + 1).join('\n');
+                const allPosteriorChunks = options?.posteriorBookChunks !== undefined
+                    ? [...chapterPosteriorChunks, ...options.posteriorBookChunks]
+                    : undefined;
+
+                const useStructuredPosterior = Boolean(allPosteriorChunks && allPosteriorChunks.length > 0);
+                let rawTextsArg: string[] = [];
+                let lowerTextsArg: string[] = [];
+                if (!useStructuredPosterior) {
+                    const rawChapterPosteriorParts = [
+                        ...normalizedChunks.slice(i + 1),
+                        ...posteriorChapterFnTexts
+                    ].filter(Boolean);
+                    const rawChapterPosterior = rawChapterPosteriorParts.join('\n');
+                    const lowerChapterPosterior = posteriorChapterFnTexts.length > 0
+                        ? rawChapterPosterior.toLowerCase()
+                        : lowerChunks.slice(i + 1).join('\n');
+                    const fullPost = getFullPosteriorStrings();
+                    rawTextsArg = [rawChapterPosterior, fullPost.raw];
+                    lowerTextsArg = [lowerChapterPosterior, fullPost.lower];
+                }
 
                 const chunkSourceText = pendingFootnotes.length > 0
                     ? [
@@ -1363,14 +1507,9 @@ export class AiService {
                       ].filter(Boolean).join('\n')
                     : normalizedChunks[i];
 
-                const allPosteriorChunks = options?.posteriorBookChunks !== undefined
-                    ? [...chapterPosteriorChunks, ...options.posteriorBookChunks]
-                    : undefined;
-
-                const useStructuredPosterior = Boolean(allPosteriorChunks && allPosteriorChunks.length > 0);
                 const filterRes = this.filterDeltaByPosterior(deltaGlossary, currentGlossary, {
-                    rawTexts: useStructuredPosterior ? [] : [rawChapterPosterior, rawFullPosterior],
-                    lowerTexts: useStructuredPosterior ? [] : [lowerChapterPosterior, lowerFullPosterior],
+                    rawTexts: rawTextsArg,
+                    lowerTexts: lowerTextsArg,
                     sourceText: chunkSourceText,
                     ...(allPosteriorChunks !== undefined ? { posteriorChunks: allPosteriorChunks } : {})
                 });
@@ -1425,8 +1564,12 @@ export class AiService {
             }
         } catch (error) {
 
-            if (error instanceof Error && error.message === "PAUSE_SIGNAL") {
-                throw error;
+            if (
+                this.abortSignal?.aborted ||
+                (error as any)?.name === 'AbortError' ||
+                (error instanceof Error && error.message === "PAUSE_SIGNAL")
+            ) {
+                throw new Error("PAUSE_SIGNAL");
             }
             console.error(`Error translating chunk ${i + 1}/${chunks.length}:`, error);
             translatedChunks[i] = chunk;
@@ -1443,15 +1586,18 @@ export class AiService {
 
     const startIndex = existingChunks.length > 0 ? existingChunks.findIndex(c => !c) : 0;
     const start = startIndex === -1 ? existingChunks.length : startIndex;
+    const translatedThisPass = new Set<number>();
 
     for (let i = start; i < chunks.length; i++) {
         if (i >= existingChunks.length || !existingChunks[i]) {
+            translatedThisPass.add(i);
             await translateChunk(i);
         }
     }
 
     for (const i of indicesToRetry) {
-        if (i < chunks.length) {
+        if (i >= 0 && i < chunks.length && !translatedThisPass.has(i)) {
+            translatedThisPass.add(i);
             await translateChunk(i);
         }
     }

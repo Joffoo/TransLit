@@ -47,12 +47,6 @@ const STRUCTURAL_CONTAINER_TAGS = new Set([
 const INLINE_WRAPPER_TAGS = new Set(['A', 'SPAN', 'SUP', 'SUB', 'EM', 'I', 'B', 'STRONG', 'SMALL']);
 
 export class FootnoteResolver {
-  /**
-   * Executes global pre-scan across all EPUB XHTML files, builds the cross-file
-   * footnote topology index, internalizes links per chapter with chapter-scoped
-   * namespaces (#fn-{chIndex}-{uniqueIndex}), marks standalone footnote source
-   * files, and generates 0-Offset XHTML placeholders.
-   */
   public resolveAll(
     files: Record<string, string>,
     spineFileNames?: string[]
@@ -69,18 +63,14 @@ export class FootnoteResolver {
 
     const docCache = new Map<string, Document>();
 
-    // Step 1: Collect all incoming anchor targets across all files
     const incomingLinkTargets = this.collectIncomingTargets(normalizedFiles, docCache);
 
-    // Step 2: Scan all files to build the global footnote topology index
     const { topology, extractedElementsByFile } = this.scanTopologyWithElements(
       normalizedFiles,
       incomingLinkTargets,
       docCache
     );
 
-    // Step 3: Internalize footnote references in each chapter first so we know
-    // which topology nodes are actually referenced cross-file vs same-page
     const chapters: Record<string, ChapterFootnoteResolution> = {};
     orderedFileNames.forEach((fileName, chIndex) => {
       const rawHtml = normalizedFiles[fileName];
@@ -88,7 +78,8 @@ export class FootnoteResolver {
         rawHtml,
         fileName,
         chIndex,
-        topology
+        topology,
+        docCache.get(fileName)
       );
       chapters[fileName] = {
         ...resolved,
@@ -96,8 +87,6 @@ export class FootnoteResolver {
       };
     });
 
-    // Step 4: Determine standalone footnote source files (only files whose notes
-    // were referenced cross-file and drained into body chapters)
     const footnoteSourceFiles = this.identifyFootnoteSourceFiles(
       normalizedFiles,
       topology,
@@ -106,7 +95,6 @@ export class FootnoteResolver {
       docCache
     );
 
-    // Mark drained standalone footnote source chapters accordingly
     for (const sourceFile of footnoteSourceFiles) {
       if (chapters[sourceFile]) {
         chapters[sourceFile] = {
@@ -120,7 +108,6 @@ export class FootnoteResolver {
       }
     }
 
-    // Step 5: Generate 0-Offset placeholders for standalone footnote files
     const zeroOffsetPlaceholders: Record<string, string> = {};
     for (const sourceFile of footnoteSourceFiles) {
       const originalHtml = normalizedFiles[sourceFile];
@@ -156,10 +143,6 @@ export class FootnoteResolver {
     return parseHtmlDocument(html);
   }
 
-  /**
-   * Scans all XHTML files and returns the global footnote topology index:
-   * Map<fileRelativePath + '#' + id, FootnoteNode>
-   */
   public scanTopology(files: Record<string, string>): Map<string, FootnoteNode> {
     const normalizedFiles: Record<string, string> = {};
     for (const [rawPath, content] of Object.entries(files)) {
@@ -182,7 +165,6 @@ export class FootnoteResolver {
     ) {
       return true;
     }
-    // Detect Calibre or custom EPUB index structures (e.g. <small>INDEX</small>, <div id="ind" class="chapter">)
     const hText = (doc.querySelector('h1, h2, h3, small, .bm-title1a')?.textContent || '').trim().toLowerCase();
     if (/^(index|索引|索 引)$/i.test(hText) || doc.querySelector('div#ind.chapter, #ind.chapter')) {
       return true;
@@ -209,7 +191,6 @@ export class FootnoteResolver {
       return true;
     }
     const text = (link.textContent || '').replace(/\s+/g, ' ').trim();
-    // Footnote citation markers in body text are compact markers (e.g. "1", "[1]", "*", "†", "[note 1]")
     if (text.length === 0 || text.length > 15) {
       return false;
     }
@@ -220,12 +201,10 @@ export class FootnoteResolver {
     normalizedFiles: Record<string, string>,
     docCache?: Map<string, Document>
   ): Map<string, Set<string>> {
-    // Map<targetKey (file#id), Set<sourceFile>>
     const targets = new Map<string, Set<string>>();
 
     for (const [filePath, html] of Object.entries(normalizedFiles)) {
       if (FOOTNOTE_FILE_PATTERN.test(filePath)) {
-        // Links inside standalone notes/endnotes files pointing to chapters are backlinks, not incoming footnote citations
         continue;
       }
       const doc = this.getParsedDoc(filePath, html, docCache);
@@ -235,7 +214,6 @@ export class FootnoteResolver {
 
       const links = Array.from(doc.querySelectorAll('a[href]'));
       for (const link of links) {
-        // Ignore links inside navigation, index, or figure captions
         if (link.closest('nav, [role="doc-toc"], [role="doc-pagelist"], [role="doc-index"], figcaption')) {
           continue;
         }
@@ -282,10 +260,8 @@ export class FootnoteResolver {
       const isDedicatedNoteFile = FOOTNOTE_FILE_PATTERN.test(filePath);
       const consumedBlocks = new Set<Element>();
 
-      // Gather candidate elements with ID (or <a name="...">)
       const allIdElements = Array.from(doc.body?.querySelectorAll('[id], a[name]') || []);
 
-      // First determine which elements are footnote start candidates, preserving all alias IDs per block
       const blockCandidates = new Map<
         Element,
         { primaryId: string; aliasIds: string[]; isTargeted: boolean }
@@ -301,7 +277,6 @@ export class FootnoteResolver {
 
         if (this.isFootnoteCandidate(el, id, isDedicatedNoteFile, isTargetedFromBody)) {
           const blockEl = this.resolveFootnoteStartBlock(el);
-          // Never register a structural container (e.g. <section>, <ol>) or bare inline tag as a FootnoteNode
           if (
             STRUCTURAL_CONTAINER_TAGS.has(blockEl.tagName) ||
             INLINE_WRAPPER_TAGS.has(blockEl.tagName)
@@ -336,7 +311,6 @@ export class FootnoteResolver {
         }
       }
 
-      // Extract each candidate along with its multi-paragraph sibling continuation
       for (const [startBlock, entry] of blockCandidates.entries()) {
         if (consumedBlocks.has(startBlock)) continue;
 
@@ -406,7 +380,6 @@ export class FootnoteResolver {
     isDedicatedNoteFile: boolean,
     isTargetedFromBody: boolean
   ): boolean {
-    // Avoid treating top-level chapter headings or structural containers as footnotes
     if (HEADING_OR_SEPARATOR_TAGS.has(el.tagName) || STRUCTURAL_CONTAINER_TAGS.has(el.tagName)) {
       return false;
     }
@@ -414,7 +387,6 @@ export class FootnoteResolver {
       return false;
     }
 
-    // Never treat whole chapter wrapper divs, section containers, or index containers as footnote candidates
     const className = el.getAttribute('class') || '';
     if (
       el.tagName === 'DIV' &&
@@ -425,7 +397,6 @@ export class FootnoteResolver {
       return false;
     }
 
-    // Never treat an in-text noteref link or pagebreak marker as a footnote definition
     const epubType = el.getAttribute('epub:type') || el.getAttribute('role') || '';
     if (
       /\b(noteref|doc-noteref|pagebreak|doc-pagebreak)\b/i.test(epubType) ||
@@ -436,7 +407,6 @@ export class FootnoteResolver {
 
     const inFootnoteContainer = this.isInsideFootnoteContainer(el);
 
-    // Reject empty inline elements (e.g. <span id="note1"/> or <span id="page_10"/>) inside normal body text
     if (
       INLINE_WRAPPER_TAGS.has(el.tagName) &&
       (el.textContent || '').trim().length === 0 &&
@@ -451,7 +421,6 @@ export class FootnoteResolver {
       return false;
     }
 
-    // 1. Explicit epub:type or class or id matching footnote patterns
     if (
       /\b(footnote|endnote|rearnote|note|doc-footnote|doc-endnote)\b/i.test(epubType) ||
       FOOTNOTE_CONTAINER_ATTR_PATTERN.test(className) ||
@@ -460,7 +429,6 @@ export class FootnoteResolver {
       return true;
     }
 
-    // 2. Ancestor container is a footnote section/list/aside
     if (inFootnoteContainer) {
       return true;
     }
@@ -477,12 +445,10 @@ export class FootnoteResolver {
       parent = parent.parentElement;
     }
 
-    // 3. Element in a dedicated notes file or targeted by a link AND its leaf block has a backlink
     if ((isDedicatedNoteFile || isTargetedFromBody) && this.containsBacklink(block)) {
       return true;
     }
 
-    // 4. In a dedicated notes file and targeted by another chapter
     if (isDedicatedNoteFile && isTargetedFromBody) {
       return true;
     }
@@ -521,12 +487,6 @@ export class FootnoteResolver {
     return false;
   }
 
-  /**
-   * Multi-paragraph Footnote Boundary Algorithm:
-   * Starting from the block containing the footnote ID, collects nested paragraphs
-   * or subsequent sibling elements until encountering the next footnote ID,
-   * a block containing a reverse backlink, or a structural heading/divider.
-   */
   private extractMultiParagraphFootnote(
     startBlock: Element,
     id: string,
@@ -541,7 +501,6 @@ export class FootnoteResolver {
     const rawHtmlParts: string[] = [];
     const consumed: Element[] = [startBlock];
 
-    // Case A: startBlock is a wrapper (<aside>, <li>, <div>, <dd>) containing child <p> elements
     const directChildParagraphs = Array.from(startBlock.children).filter(
       (c) => c.tagName === 'P' || c.tagName === 'BLOCKQUOTE'
     );
@@ -563,32 +522,26 @@ export class FootnoteResolver {
       return { paragraphs, rawHtmlParts, consumed };
     }
 
-    // Case B: startBlock is itself a paragraph/block (e.g. <p id="fn1">...</p>)
-    // Collect startBlock and then walk subsequent sibling nodes
     const firstCleaned = this.cleanFootnoteParagraphNode(startBlock);
     if (firstCleaned.text) {
       paragraphs.push(firstCleaned.text);
       rawHtmlParts.push(`<p>${firstCleaned.html}</p>`);
     }
 
-    // Only walk siblings if startBlock is a flat block (like <p>) rather than a self-contained <aside> or <li>
     if (startBlock.tagName === 'ASIDE' || startBlock.tagName === 'LI') {
       return { paragraphs, rawHtmlParts, consumed };
     }
 
     let sibling = startBlock.nextElementSibling;
     while (sibling) {
-      // Stop if sibling is a heading, separator, or non-paragraph container
       if (HEADING_OR_SEPARATOR_TAGS.has(sibling.tagName)) {
         break;
       }
 
-      // Stop if sibling is registered as another footnote candidate
       if (candidateMap.has(sibling)) {
         break;
       }
 
-      // Stop if sibling has its own footnote-like ID or contains one
       const siblingId = sibling.getAttribute('id') || '';
       if (siblingId && this.isFootnoteId(siblingId)) {
         break;
@@ -601,17 +554,14 @@ export class FootnoteResolver {
         break;
       }
 
-      // Stop if sibling contains a backlink pointing back to a chapter citation (start of next note)
       if (this.startsWithBacklinkOrCitationNumber(sibling)) {
         break;
       }
 
-      // Hard boundary: single footnote definition should not greedily swallow more than 5 continuation paragraphs
       if (paragraphs.length >= 6) {
         break;
       }
 
-      // Only collect continuation block elements (<p>, <blockquote>, etc. NEVER raw structural <div>)
       if (sibling.tagName === 'P' || sibling.tagName === 'BLOCKQUOTE') {
         const cleanedSib = this.cleanFootnoteParagraphNode(sibling);
         if (cleanedSib.text) {
@@ -632,7 +582,6 @@ export class FootnoteResolver {
     const firstLink = el.querySelector('a[href]');
     if (!firstLink) return false;
 
-    // Check if firstLink is near the very start of the element text
     const fullText = (el.textContent || '').trim();
     const linkText = (firstLink.textContent || '').trim();
     if (
@@ -662,7 +611,6 @@ export class FootnoteResolver {
     const clone = el.cloneNode(true) as Element;
     let removedLeadingBacklink = false;
 
-    // Strip Japanese/CJK <ruby> furigana (<rt>, <rp>, <rtc>) and unwrap <ruby>/<rb>
     for (const rubyMeta of Array.from(clone.querySelectorAll('rt, rp, rtc'))) {
       rubyMeta.remove();
     }
@@ -671,7 +619,6 @@ export class FootnoteResolver {
       rubyWrap.replaceWith(...Array.from(rubyWrap.childNodes));
     }
 
-    // Remove backlink anchors (leading number backlinks or trailing ↩ arrows)
     const links = Array.from(clone.querySelectorAll('a[href]'));
     for (const a of links) {
       const linkText = (a.textContent || '').trim();
@@ -707,7 +654,6 @@ export class FootnoteResolver {
         .trim();
     }
 
-    // Strip leading punctuation/numbers left behind after backlink removal (e.g. "1. ", "[1]. ", or leftover ".")
     const leadingPrefixRegex = removedLeadingBacklink
       ? /^(?:(?:\[\d+\]|\(\d+\))(?:\s*[.．:：、])?|\d+[.．:：、]|\.(?!\.)|[．:：、])\s*/
       : /^(?:(?:\[\d+\]|\(\d+\))(?:\s*[.．:：、])?|\d+[.．:：、])\s*/;
@@ -718,22 +664,18 @@ export class FootnoteResolver {
     return { text, html };
   }
 
-  /**
-   * Rewrites cross-file and same-page footnote links in a chapter to chapter-namespaced
-   * same-page references: <a id="fnref-{chIndex}-{uniqueIndex}" href="#fn-{chIndex}-{uniqueIndex}" epub:type="noteref" class="noteref">
-   */
   public internalizeChapterFootnotes(
     chapterHtml: string,
     chapterFileName: string,
     chapterIndex: number,
-    topology: Map<string, FootnoteNode>
+    topology: Map<string, FootnoteNode>,
+    cachedDoc?: Document
   ): ChapterFootnoteResolution {
     const normalizedChapterFile = normalizeEpubFilePath(chapterFileName);
-    const doc = parseHtmlDocument(chapterHtml);
     const internalizedFootnotes: Record<string, FootnoteNode> = {};
     const referencedSourceKeys: string[] = [];
 
-    if (this.isNavigationOrIndexDoc(doc, normalizedChapterFile)) {
+    if (topology.size === 0) {
       return {
         fileName: normalizedChapterFile,
         chapterIndex,
@@ -744,14 +686,53 @@ export class FootnoteResolver {
       };
     }
 
-    // Map<sourceKey, assignedNamespaceId> within this chapter so repeated citations
-    // to the same footnote in the same chapter share the same chapter-scoped ID
+    const probeDoc = cachedDoc || parseHtmlDocument(chapterHtml);
+
+    if (this.isNavigationOrIndexDoc(probeDoc, normalizedChapterFile)) {
+      return {
+        fileName: normalizedChapterFile,
+        chapterIndex,
+        html: chapterHtml,
+        internalizedFootnotes,
+        referencedSourceKeys,
+        isFootnoteSource: false
+      };
+    }
+
+    let hasAnyFootnoteTarget = false;
+    const probeLinks = probeDoc.body?.querySelectorAll('a[href]');
+    if (probeLinks && probeLinks.length > 0) {
+      for (const link of Array.from(probeLinks)) {
+        const rawHref = link.getAttribute('href') || '';
+        if (!rawHref.includes('#')) continue;
+        const { filePath: targetFile, hash } = resolveRelativeEpubHref(
+          normalizedChapterFile,
+          rawHref
+        );
+        if (targetFile && hash && topology.has(`${targetFile}#${hash}`)) {
+          hasAnyFootnoteTarget = true;
+          break;
+        }
+      }
+    }
+
+    if (!hasAnyFootnoteTarget) {
+      return {
+        fileName: normalizedChapterFile,
+        chapterIndex,
+        html: chapterHtml,
+        internalizedFootnotes,
+        referencedSourceKeys,
+        isFootnoteSource: false
+      };
+    }
+
+    const doc = cachedDoc ? parseHtmlDocument(chapterHtml) : probeDoc;
+
     const sourceKeyToNamespaceId = new Map<string, string>();
     const citationOccurrenceCount = new Map<string, number>();
     let uniqueCounter = 0;
 
-    // Collect same-page footnote definition IDs and their resolved multi-paragraph blocks
-    // so we don't rewrite backlink anchors inside footnote definitions themselves and remove all continuation paragraphs
     const samePageFootnoteIds = new Set<string>();
     const samePageFootnoteBlocks = new Set<Element>();
     const samePageCandidateMap = new Map<Element, string>();
@@ -776,7 +757,6 @@ export class FootnoteResolver {
 
     const links = Array.from(doc.body?.querySelectorAll('a[href]') || []);
     for (const link of links) {
-      // Skip links inside navigation, index, or figure captions
       if (link.closest('nav, [role="doc-toc"], [role="doc-pagelist"], [role="doc-index"], figcaption')) {
         continue;
       }
@@ -785,7 +765,6 @@ export class FootnoteResolver {
         continue;
       }
 
-      // Skip if this link is inside a same-page footnote definition block
       if (this.isInsideSamePageFootnoteDef(link, samePageFootnoteIds, samePageFootnoteBlocks)) {
         continue;
       }
@@ -799,7 +778,6 @@ export class FootnoteResolver {
       );
       if (!targetFile || !hash) continue;
 
-      // Never treat outgoing links from a standalone notes/endnotes file to body chapters as footnote citations
       if (FOOTNOTE_FILE_PATTERN.test(normalizedChapterFile) && targetFile !== normalizedChapterFile) {
         continue;
       }
@@ -836,9 +814,6 @@ export class FootnoteResolver {
       link.setAttribute('data-fn-id', namespaceId);
     }
 
-    // If the chapter had same-page footnote definitions that were internalized,
-    // remove all blocks belonging to internalized definitions (including multi-paragraph continuations)
-    // so they aren't duplicated as body paragraphs during extraction
     if (samePageFootnoteIds.size > 0 && Object.keys(internalizedFootnotes).length > 0) {
       const internalizedOrigIds = new Set(
         Object.values(internalizedFootnotes).map((n) => n.originalId)
@@ -939,7 +914,6 @@ export class FootnoteResolver {
   ): Set<string> {
     const footnoteSourceFiles = new Set<string>();
 
-    // Group unique FootnoteNode instances by source file (avoid double-counting alias keys)
     const notesByFile = new Map<string, FootnoteNode[]>();
     const seenNodes = new Set<FootnoteNode>();
     for (const node of topology.values()) {
@@ -954,7 +928,6 @@ export class FootnoteResolver {
     for (const [filePath, nodes] of notesByFile.entries()) {
       if (nodes.length === 0) continue;
 
-      // Check how many footnotes in this file are referenced cross-file by OTHER files
       let crossFileReferencedCount = 0;
       for (const node of nodes) {
         const refSources = incomingLinkTargets.get(node.key);
@@ -966,9 +939,6 @@ export class FootnoteResolver {
         }
       }
 
-      // CRITICAL SAFETY GUARD:
-      // Never drain or overwrite a file with a 0-Offset placeholder if NONE of its
-      // footnotes were referenced cross-file by another chapter!
       if (crossFileReferencedCount === 0) {
         continue;
       }
@@ -980,7 +950,6 @@ export class FootnoteResolver {
       const cloneBody = doc.body?.cloneNode(true) as HTMLElement | undefined;
       if (!cloneBody) continue;
 
-      // Remove headings and all extracted footnote blocks (including multi-paragraph continuations)
       cloneBody.querySelectorAll('h1, h2, h3, h4, h5, h6, hr').forEach((h) => h.remove());
       for (const node of nodes) {
         const safeId = node.originalId.replace(/"/g, '\\"');
@@ -999,10 +968,6 @@ export class FootnoteResolver {
 
       const remainingText = (cloneBody.textContent || '').replace(/\s+/g, ' ').trim();
 
-      // HARD DEFENSE LINE (Defense-in-depth):
-      // A file with substantial readable content (> 300 characters remaining) is an actual chapter
-      // (introduction, preface, or text section). It MUST NEVER be classified as a standalone footnote source,
-      // and MUST NEVER be replaced with a 0-Offset placeholder on export!
       if (remainingText.length > 300) {
         continue;
       }
@@ -1050,11 +1015,6 @@ export class FootnoteResolver {
     });
   }
 
-  /**
-   * Generates a 0-Offset XHTML placeholder for a drained standalone footnote file.
-   * Preserves valid XHTML structure and any root/heading IDs so content.opf (Manifest/Spine)
-   * and navigation files (toc.ncx / nav.xhtml) never encounter missing files or dead anchors.
-   */
   public createZeroOffsetPlaceholder(
     originalXhtml: string,
     _fileName?: string,
@@ -1067,7 +1027,6 @@ export class FootnoteResolver {
       'Notes';
     const safeTitle = this.escapeXml(titleText);
 
-    // Preserve any anchor IDs that might be referenced directly by toc.ncx or nav.xhtml
     const topElementWithId = doc.body?.querySelector('h1[id], h2[id], div[id], section[id]');
     const rawId = topElementWithId?.getAttribute('id');
     const preservedIdAttr = rawId ? ` id="${this.escapeXml(rawId)}"` : '';

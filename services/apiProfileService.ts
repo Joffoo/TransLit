@@ -1,4 +1,4 @@
-import { ApiProfile, ApiProfileStore, AppConfig } from '../types';
+import { ApiProfile, ApiProfileStore, AppConfig, ReasoningEffort } from '../types';
 
 export const API_PROFILES_STORAGE_KEY = 'translit_api_profiles';
 export const LEGACY_API_CONFIG_STORAGE_KEY = 'translit_api_config';
@@ -34,16 +34,25 @@ const ensureUniqueName = (baseName: string, existingNames: string[]): string => 
   return `${trimmed} ${counter}`;
 };
 
+const normalizeReasoningEffort = (val: unknown): ReasoningEffort | undefined => {
+  if (val === 'none' || val === 'minimal' || val === 'low' || val === 'medium' || val === 'high') {
+    return val;
+  }
+  return undefined;
+};
+
 const normalizeProfile = (raw: any, index: number): ApiProfile | null => {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : generateProfileId();
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name : `接口配置 ${index + 1}`;
+  const reasoningEffort = normalizeReasoningEffort(raw.reasoningEffort);
   return {
     id,
     name,
     baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     modelName: typeof raw.modelName === 'string' ? raw.modelName : '',
+    ...(reasoningEffort ? { reasoningEffort } : {}),
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
   };
 };
@@ -59,15 +68,17 @@ export const getActiveProfile = (store: ApiProfileStore): ApiProfile | null => {
 
 export const getEffectiveApiConfig = (
   store: ApiProfileStore
-): Pick<AppConfig, 'baseUrl' | 'apiKey' | 'modelName'> => {
+): Pick<AppConfig, 'baseUrl' | 'apiKey' | 'modelName' | 'reasoningEffort'> => {
   const active = getActiveProfile(store);
   if (!active) {
     return { baseUrl: '', apiKey: '', modelName: '' };
   }
+  const reasoningEffort = normalizeReasoningEffort(active.reasoningEffort);
   return {
     baseUrl: active.baseUrl,
     apiKey: active.apiKey,
     modelName: active.modelName,
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   };
 };
 
@@ -88,7 +99,6 @@ export const saveApiProfileStore = (
   try {
     storage.setItem(API_PROFILES_STORAGE_KEY, JSON.stringify(payload));
 
-    // Keep legacy key in sync with the active profile for backward compatibility
     const effective = getEffectiveApiConfig(payload);
     storage.setItem(LEGACY_API_CONFIG_STORAGE_KEY, JSON.stringify(effective));
   } catch (e) {
@@ -139,7 +149,6 @@ export const loadApiProfileStore = (
     }
   }
 
-  // Migrate from legacy single-config storage if present and non-empty
   const legacyStr = storage.getItem(LEGACY_API_CONFIG_STORAGE_KEY);
   if (legacyStr) {
     try {
@@ -147,6 +156,7 @@ export const loadApiProfileStore = (
       const baseUrl = typeof legacy?.baseUrl === 'string' ? legacy.baseUrl : '';
       const apiKey = typeof legacy?.apiKey === 'string' ? legacy.apiKey : '';
       const modelName = typeof legacy?.modelName === 'string' ? legacy.modelName : '';
+      const reasoningEffort = normalizeReasoningEffort(legacy?.reasoningEffort);
 
       if (baseUrl.trim() || apiKey.trim() || modelName.trim()) {
         const migrated: ApiProfile = {
@@ -155,6 +165,7 @@ export const loadApiProfileStore = (
           baseUrl,
           apiKey,
           modelName,
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           updatedAt: Date.now(),
         };
         const migratedStore: ApiProfileStore = {
@@ -174,16 +185,18 @@ export const loadApiProfileStore = (
 
 export const createProfile = (
   store: ApiProfileStore,
-  input: Partial<Pick<ApiProfile, 'name' | 'baseUrl' | 'apiKey' | 'modelName'>> = {}
+  input: Partial<Pick<ApiProfile, 'name' | 'baseUrl' | 'apiKey' | 'modelName' | 'reasoningEffort'>> = {}
 ): { store: ApiProfileStore; profile: ApiProfile } => {
   const existingNames = store.profiles.map((p) => p.name);
   const name = ensureUniqueName(input.name ?? '新接口配置', existingNames);
+  const reasoningEffort = normalizeReasoningEffort(input.reasoningEffort);
   const profile: ApiProfile = {
     id: generateProfileId(),
     name,
     baseUrl: input.baseUrl ?? '',
     apiKey: input.apiKey ?? '',
     modelName: input.modelName ?? '',
+    ...(reasoningEffort ? { reasoningEffort } : {}),
     updatedAt: Date.now(),
   };
   const nextStore: ApiProfileStore = {
@@ -196,17 +209,27 @@ export const createProfile = (
 export const updateProfile = (
   store: ApiProfileStore,
   id: string,
-  patch: Partial<Pick<ApiProfile, 'name' | 'baseUrl' | 'apiKey' | 'modelName'>>
+  patch: Partial<Pick<ApiProfile, 'name' | 'baseUrl' | 'apiKey' | 'modelName' | 'reasoningEffort'>>
 ): ApiProfileStore => {
   let changed = false;
+  const hasEffortPatch = Object.prototype.hasOwnProperty.call(patch, 'reasoningEffort');
+  const nextEffort = hasEffortPatch ? normalizeReasoningEffort(patch.reasoningEffort) : undefined;
   const profiles = store.profiles.map((p) => {
     if (p.id !== id) return p;
     changed = true;
-    return {
+    const updated: ApiProfile = {
       ...p,
       ...patch,
       updatedAt: Date.now(),
     };
+    if (hasEffortPatch) {
+      if (nextEffort) {
+        updated.reasoningEffort = nextEffort;
+      } else {
+        delete updated.reasoningEffort;
+      }
+    }
+    return updated;
   });
   if (!changed) return store;
   return {
@@ -217,7 +240,7 @@ export const updateProfile = (
 
 export const upsertActiveProfileFromFields = (
   store: ApiProfileStore,
-  patch: Partial<Pick<ApiProfile, 'name' | 'baseUrl' | 'apiKey' | 'modelName'>>
+  patch: Partial<Pick<ApiProfile, 'name' | 'baseUrl' | 'apiKey' | 'modelName' | 'reasoningEffort'>>
 ): ApiProfileStore => {
   const active = getActiveProfile(store);
   if (!active) {
@@ -226,6 +249,7 @@ export const upsertActiveProfileFromFields = (
       baseUrl: patch.baseUrl ?? '',
       apiKey: patch.apiKey ?? '',
       modelName: patch.modelName ?? '',
+      ...(patch.reasoningEffort ? { reasoningEffort: patch.reasoningEffort } : {}),
     }).store;
   }
   return updateProfile(store, active.id, patch);
@@ -250,6 +274,7 @@ export const duplicateProfile = (
     baseUrl: source.baseUrl,
     apiKey: source.apiKey,
     modelName: source.modelName,
+    ...(source.reasoningEffort ? { reasoningEffort: source.reasoningEffort } : {}),
   });
 };
 

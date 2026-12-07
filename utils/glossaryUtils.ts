@@ -12,6 +12,25 @@ export function isGlossaryEntryCore(entry: Pick<GlossaryEntry, 'tier'>): boolean
   return entry.tier !== 'chunk';
 }
 
+export function orderGlossaryEntriesCoreFirst(entries: GlossaryEntry[]): GlossaryEntry[] {
+  if (!entries || entries.length === 0) return [];
+  const coreEntries: GlossaryEntry[] = [];
+  const chunkEntries: GlossaryEntry[] = [];
+  for (const entry of entries) {
+    const cloned: GlossaryEntry = entry.tier
+      ? { key: entry.key, value: entry.value, tier: entry.tier }
+      : { key: entry.key, value: entry.value };
+    if (isGlossaryEntryCore(cloned)) {
+      coreEntries.push(cloned);
+    } else {
+      chunkEntries.push(cloned);
+    }
+  }
+  return coreEntries.length === entries.length || chunkEntries.length === entries.length
+    ? [...coreEntries, ...chunkEntries]
+    : [...coreEntries, ...chunkEntries];
+}
+
 export function hydrateGlossaryTiers(
   entries: GlossaryEntry[],
   referenceEntries: GlossaryEntry[]
@@ -173,7 +192,7 @@ export function mergeGlossaryEntries(
     merged.push({ key: entry.key, value: entry.value, ...(entry.tier ? { tier: entry.tier } : {}) });
   }
 
-  return merged;
+  return orderGlossaryEntriesCoreFirst(merged);
 }
 
 export function mergeGlossaryStrings(base: string, delta: string): string {
@@ -581,6 +600,13 @@ function countTermOccurrencesInLowerTexts(
   return total;
 }
 
+function getBodyWithoutHeadings(raw: string): string {
+  return raw
+    .split('\n')
+    .map((line) => (/^#{1,6}\s+/.test(line) || isTitleCaseHeadingLine(line) ? '' : line))
+    .join('\n');
+}
+
 function hasLowercaseOccurrenceInRawTexts(
   lowerForms: string[],
   rawTexts: string[]
@@ -594,57 +620,69 @@ function hasLowercaseOccurrenceInRawTexts(
   return rawTexts.some((t) => t && re.test(t));
 }
 
+function hasMidSentenceCapitalizedInBody(
+  re: RegExp,
+  bodyText: string
+): boolean {
+  re.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(bodyText)) !== null) {
+    const idx = match.index;
+    const prefix = bodyText.slice(Math.max(0, idx - 28), idx);
+
+    const lastNewline = prefix.lastIndexOf('\n');
+    if (lastNewline >= 0) {
+      const afterNl = prefix.slice(lastNewline + 1);
+      if (/^[\s"'“‘(\[•·*-]*$/.test(afterNl)) continue;
+    }
+
+    if (/[,:]\s*["'“‘]+$/.test(prefix)) continue;
+
+    const before = prefix.replace(/[\s"'“‘”’(\[—–-]+$/, '');
+    if (!before) continue;
+
+    if (/[A-Z]{2,}$/.test(before)) continue;
+
+    if (/[.!?。！？:：]$/.test(before)) {
+      if (HONORIFIC_PREFIX_RE.test(before)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (
+      /[a-z][,;\)\]]*$/.test(before) ||
+      /(?:^|[\s"'“‘(\[])[AI]$/.test(before) ||
+      /\d$/.test(before) ||
+      /[\u4e00-\u9fff\u3040-\u30ff]$/.test(before)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildMidSentenceCapitalizedRegex(titleForms: string[]): RegExp | null {
+  const unique = Array.from(new Set(titleForms.filter(Boolean))).sort((a, b) => b.length - a.length);
+  if (unique.length === 0) return null;
+  const endsWithAsciiLetters = unique.every((f) => /[A-Za-z]$/.test(f));
+  const pattern = unique.map(escapeRegExp).join('|');
+  const suffix = endsWithAsciiLetters ? "(?:'s|s|es)?" : '';
+  return new RegExp(`(?<![A-Za-z0-9])(?:${pattern})${suffix}(?![A-Za-z0-9])`, 'g');
+}
+
 function hasMidSentenceCapitalizedOccurrence(
   titleForms: string[],
   rawTexts: string[]
 ): boolean {
-  const unique = Array.from(new Set(titleForms.filter(Boolean))).sort((a, b) => b.length - a.length);
-  if (unique.length === 0 || rawTexts.length === 0) return false;
-  const endsWithAsciiLetters = unique.every((f) => /[A-Za-z]$/.test(f));
-  const pattern = unique.map(escapeRegExp).join('|');
-  const suffix = endsWithAsciiLetters ? "(?:'s|s|es)?" : '';
-  const re = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})${suffix}(?![A-Za-z0-9])`, 'g');
+  const re = buildMidSentenceCapitalizedRegex(titleForms);
+  if (!re || rawTexts.length === 0) return false;
 
   for (const raw of rawTexts) {
     if (!raw) continue;
-    const bodyText = raw
-      .split('\n')
-      .map((line) => (/^#{1,6}\s+/.test(line) || isTitleCaseHeadingLine(line) ? '' : line))
-      .join('\n');
-    re.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(bodyText)) !== null) {
-      const idx = match.index;
-      const prefix = bodyText.slice(Math.max(0, idx - 28), idx);
-
-      const lastNewline = prefix.lastIndexOf('\n');
-      if (lastNewline >= 0) {
-        const afterNl = prefix.slice(lastNewline + 1);
-        if (/^[\s"'“‘(\[•·*-]*$/.test(afterNl)) continue;
-      }
-
-      if (/[,:]\s*["'“‘]+$/.test(prefix)) continue;
-
-      const before = prefix.replace(/[\s"'“‘”’(\[—–-]+$/, '');
-      if (!before) continue;
-
-      if (/[A-Z]{2,}$/.test(before)) continue;
-
-      if (/[.!?。！？:：]$/.test(before)) {
-        if (HONORIFIC_PREFIX_RE.test(before)) {
-          return true;
-        }
-        continue;
-      }
-
-      if (
-        /[a-z][,;\)\]]*$/.test(before) ||
-        /(?:^|[\s"'“‘(\[])[AI]$/.test(before) ||
-        /\d$/.test(before) ||
-        /[\u4e00-\u9fff\u3040-\u30ff]$/.test(before)
-      ) {
-        return true;
-      }
+    const bodyText = getBodyWithoutHeadings(raw);
+    if (hasMidSentenceCapitalizedInBody(re, bodyText)) {
+      return true;
     }
   }
   return false;
@@ -801,6 +839,360 @@ export interface PosteriorChunkInput {
   text: string;
 }
 
+export interface PreparedPosteriorChunk {
+  chapterIndex: number;
+  normRaw: string;
+  normLower: string;
+  uniqueTokens: string[];
+  trigramHashes: Uint16Array;
+  bodyWithoutHeadings: string | null;
+}
+
+export interface PreparedPosteriorIndex {
+  items: PreparedPosteriorChunk[];
+  hasNonEmpty: boolean;
+  getJoinedLower: () => string;
+  getPosting: (tok: string) => number[] | undefined;
+  hasTrigramCandidate: (normLowerTerm: string) => boolean;
+  hasTokenAtAll: (tok: string) => boolean;
+}
+
+interface InternalFullPosteriorIndex {
+  rawChunks: PosteriorChunkInput[];
+  rawTexts: string[];
+  items: PreparedPosteriorChunk[];
+  hasNonEmpty: boolean;
+  tokenPosting: Map<string, number[]>;
+  trigramBitset: Uint32Array;
+  joinedLowerCache: string | null;
+}
+
+const preparedChunkCache = new WeakMap<PosteriorChunkInput, PreparedPosteriorChunk>();
+const preparedTextDataCache = new Map<
+  string,
+  { normRaw: string; normLower: string; uniqueTokens: string[]; trigramHashes: Uint16Array }
+>();
+const MAX_TEXT_DATA_CACHE = 1024;
+const preparedIndexCache = new WeakMap<PosteriorChunkInput[], PreparedPosteriorIndex>();
+const recentFullIndices: InternalFullPosteriorIndex[] = [];
+const ASCII_TOKEN_SCAN_RE = /[a-z0-9]+/g;
+const PURE_BOUNDARY_PHRASE_RE = /^[a-z0-9]+(?:[\s-][a-z0-9]+)*$/;
+
+function computeTrigramHashes(normLower: string): Uint16Array {
+  const len = normLower.length;
+  if (len < 3) return new Uint16Array(0);
+  const seen = new Uint8Array(8192);
+  const hashes: number[] = [];
+  for (let i = 0; i <= len - 3; i++) {
+    const h =
+      (((normLower.charCodeAt(i) * 31 + normLower.charCodeAt(i + 1)) & 0xffff) * 31 +
+        normLower.charCodeAt(i + 2)) &
+      0xffff;
+    const byteIdx = h >>> 3;
+    const bitMask = 1 << (h & 7);
+    if ((seen[byteIdx] & bitMask) === 0) {
+      seen[byteIdx] |= bitMask;
+      hashes.push(h);
+    }
+  }
+  return Uint16Array.from(hashes);
+}
+
+function prepareSingleChunk(pc: PosteriorChunkInput): PreparedPosteriorChunk {
+  const cached = preparedChunkCache.get(pc);
+  if (cached) return cached;
+
+  const rawText = pc.text || '';
+  let textData = preparedTextDataCache.get(rawText);
+  if (!textData) {
+    const normRaw = normalizeTextForGlossarySearch(rawText).trim();
+    const normLower = normRaw.toLowerCase();
+    const tokenSet = new Set<string>();
+    if (normLower) {
+      ASCII_TOKEN_SCAN_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = ASCII_TOKEN_SCAN_RE.exec(normLower)) !== null) {
+        tokenSet.add(m[0]);
+      }
+    }
+    textData = {
+      normRaw,
+      normLower,
+      uniqueTokens: Array.from(tokenSet),
+      trigramHashes: computeTrigramHashes(normLower)
+    };
+    if (preparedTextDataCache.size >= MAX_TEXT_DATA_CACHE) {
+      const firstKey = preparedTextDataCache.keys().next().value;
+      if (firstKey !== undefined) preparedTextDataCache.delete(firstKey);
+    }
+    preparedTextDataCache.set(rawText, textData);
+  }
+
+  const prepared: PreparedPosteriorChunk = {
+    chapterIndex: pc.chapterIndex,
+    normRaw: textData.normRaw,
+    normLower: textData.normLower,
+    uniqueTokens: textData.uniqueTokens,
+    trigramHashes: textData.trigramHashes,
+    bodyWithoutHeadings: null
+  };
+  preparedChunkCache.set(pc, prepared);
+  return prepared;
+}
+
+function getChunkBodyWithoutHeadings(chunk: PreparedPosteriorChunk): string {
+  if (chunk.bodyWithoutHeadings === null) {
+    chunk.bodyWithoutHeadings = chunk.normRaw ? getBodyWithoutHeadings(chunk.normRaw) : '';
+  }
+  return chunk.bodyWithoutHeadings;
+}
+
+function lowerBoundSorted(arr: number[], target: number): number {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function hasAllTrigramsInBitset(bitset: Uint32Array, normLowerTerm: string): boolean {
+  const len = normLowerTerm.length;
+  if (len < 3) return true;
+  for (let i = 0; i <= len - 3; i++) {
+    const h =
+      (((normLowerTerm.charCodeAt(i) * 31 + normLowerTerm.charCodeAt(i + 1)) & 0xffff) * 31 +
+        normLowerTerm.charCodeAt(i + 2)) &
+      0xffff;
+    if ((bitset[h >>> 5] & (1 << (h & 31))) === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildViewFromFull(
+  full: InternalFullPosteriorIndex,
+  baseOffset: number
+): PreparedPosteriorIndex {
+  const items = baseOffset === 0 ? full.items : full.items.slice(baseOffset);
+  let hasNonEmpty = false;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].normLower) {
+      hasNonEmpty = true;
+      break;
+    }
+  }
+
+  let joinedLowerCache: string | null = baseOffset === 0 ? full.joinedLowerCache : null;
+  const slicedPostingCache = baseOffset === 0 ? null : new Map<string, number[]>();
+
+  return {
+    items,
+    hasNonEmpty,
+    getJoinedLower: () => {
+      if (joinedLowerCache === null) {
+        const parts: string[] = [];
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].normLower) parts.push(items[i].normLower);
+        }
+        joinedLowerCache = parts.join('\u0000');
+        if (baseOffset === 0) full.joinedLowerCache = joinedLowerCache;
+      }
+      return joinedLowerCache;
+    },
+    getPosting: (tok: string) => {
+      const list = full.tokenPosting.get(tok);
+      if (!list || baseOffset === 0) return list;
+      let cached = slicedPostingCache!.get(tok);
+      if (cached !== undefined) return cached.length > 0 ? cached : undefined;
+      const startPos = lowerBoundSorted(list, baseOffset);
+      if (startPos >= list.length) {
+        slicedPostingCache!.set(tok, []);
+        return undefined;
+      }
+      const shifted = new Array<number>(list.length - startPos);
+      for (let k = startPos; k < list.length; k++) {
+        shifted[k - startPos] = list[k] - baseOffset;
+      }
+      slicedPostingCache!.set(tok, shifted);
+      return shifted;
+    },
+    hasTrigramCandidate: (normLowerTerm: string) => hasAllTrigramsInBitset(full.trigramBitset, normLowerTerm),
+    hasTokenAtAll: (tok: string) => {
+      const list = full.tokenPosting.get(tok);
+      if (!list || list.length === 0) return false;
+      if (baseOffset === 0) return true;
+      return list[list.length - 1] >= baseOffset;
+    }
+  };
+}
+
+export function preparePosteriorChunks(chunks: PosteriorChunkInput[]): PreparedPosteriorIndex {
+  const cached = preparedIndexCache.get(chunks);
+  if (cached) return cached;
+
+  const len = chunks.length;
+  if (len > 0) {
+    for (let r = recentFullIndices.length - 1; r >= 0; r--) {
+      const prev = recentFullIndices[r];
+      const offset = prev.rawChunks.length - len;
+      if (offset < 0) continue;
+      if (
+        chunks[len - 1].chapterIndex !== prev.items[prev.items.length - 1].chapterIndex ||
+        chunks[len - 1].text !== prev.rawTexts[prev.rawTexts.length - 1]
+      ) {
+        continue;
+      }
+      let allMatch = true;
+      for (let k = 0; k < len; k++) {
+        const c = chunks[k];
+        if (c !== prev.rawChunks[offset + k]) {
+          if (
+            c.chapterIndex !== prev.items[offset + k].chapterIndex ||
+            c.text !== prev.rawTexts[offset + k]
+          ) {
+            allMatch = false;
+            break;
+          }
+        }
+      }
+      if (allMatch) {
+        const view = buildViewFromFull(prev, offset);
+        preparedIndexCache.set(chunks, view);
+        return view;
+      }
+    }
+  }
+
+  const items: PreparedPosteriorChunk[] = new Array(len);
+  const rawTexts: string[] = new Array(len);
+  const tokenPosting = new Map<string, number[]>();
+  const trigramBitset = new Uint32Array(2048);
+  let hasNonEmpty = false;
+
+  for (let i = 0; i < len; i++) {
+    rawTexts[i] = chunks[i].text || '';
+    const item = prepareSingleChunk(chunks[i]);
+    items[i] = item;
+    if (item.normLower) {
+      hasNonEmpty = true;
+      for (let t = 0; t < item.uniqueTokens.length; t++) {
+        const tok = item.uniqueTokens[t];
+        let list = tokenPosting.get(tok);
+        if (!list) {
+          list = [];
+          tokenPosting.set(tok, list);
+        }
+        list.push(i);
+      }
+      const tg = item.trigramHashes;
+      for (let g = 0; g < tg.length; g++) {
+        const h = tg[g];
+        trigramBitset[h >>> 5] |= 1 << (h & 31);
+      }
+    }
+  }
+
+  const full: InternalFullPosteriorIndex = {
+    rawChunks: chunks,
+    rawTexts,
+    items,
+    hasNonEmpty,
+    tokenPosting,
+    trigramBitset,
+    joinedLowerCache: null
+  };
+  recentFullIndices.push(full);
+  if (recentFullIndices.length > 4) {
+    recentFullIndices.shift();
+  }
+
+  const index = buildViewFromFull(full, 0);
+  preparedIndexCache.set(chunks, index);
+  return index;
+}
+
+function intersectSortedIndices(a: number[], b: number[]): number[] {
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      out.push(a[i]);
+      i++;
+      j++;
+    } else if (a[i] < b[j]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return out;
+}
+
+function unionSortedLists(lists: number[][]): number[] {
+  if (lists.length === 0) return [];
+  if (lists.length === 1) return lists[0];
+  const merged = new Set<number>();
+  for (const list of lists) {
+    for (const idx of list) {
+      merged.add(idx);
+    }
+  }
+  return Array.from(merged).sort((a, b) => a - b);
+}
+
+function getCandidateChunkIndicesForBoundaryForm(
+  formLower: string,
+  index: PreparedPosteriorIndex,
+  allowLastTokenPluralSuffix: boolean
+): number[] | null {
+  if (!PURE_BOUNDARY_PHRASE_RE.test(formLower)) {
+    return null;
+  }
+  const tokens = formLower.split(/[\s-]+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  let current: number[] | null = null;
+  for (let t = 0; t < tokens.length - 1; t++) {
+    const posting = index.getPosting(tokens[t]);
+    if (!posting || posting.length === 0) return [];
+    current = current === null ? posting : intersectSortedIndices(current, posting);
+    if (current.length === 0) return [];
+  }
+
+  const lastTok = tokens[tokens.length - 1];
+  const lastVariants: number[][] = [];
+  const pExact = index.getPosting(lastTok);
+  if (pExact && pExact.length > 0) lastVariants.push(pExact);
+  if (allowLastTokenPluralSuffix) {
+    const pS = index.getPosting(`${lastTok}s`);
+    if (pS && pS.length > 0) lastVariants.push(pS);
+    const pEs = index.getPosting(`${lastTok}es`);
+    if (pEs && pEs.length > 0) lastVariants.push(pEs);
+  }
+  if (lastVariants.length === 0) return [];
+  const lastPosting = unionSortedLists(lastVariants);
+  return current === null ? lastPosting : intersectSortedIndices(current, lastPosting);
+}
+
+function getCandidateChunkIndicesForForms(
+  formsLower: string[],
+  index: PreparedPosteriorIndex,
+  allowLastTokenPluralSuffix: boolean
+): number[] | null {
+  const lists: number[][] = [];
+  for (const form of formsLower) {
+    const cand = getCandidateChunkIndicesForBoundaryForm(form, index, allowLastTokenPluralSuffix);
+    if (cand === null) return null;
+    if (cand.length > 0) lists.push(cand);
+  }
+  return unionSortedLists(lists);
+}
+
 export interface PosteriorSearchInput {
   lowerTexts: string[];
   rawTexts?: string[];
@@ -858,6 +1250,153 @@ function extractTightSurnameForMatch(normKey: string): string | null {
   return surname;
 }
 
+interface CompiledGlossaryMatcher {
+  entry: GlossaryEntry;
+  key: string;
+  isAscii: boolean;
+  exactMode: 'non_ascii' | 'all_caps' | 'short_cap' | 'phrase';
+  exactRe: RegExp | null;
+  exactLookupFormsLower: string[] | null;
+  acronym: string | null;
+  acronymRe: RegExp | null;
+  surname: string | null;
+  surnameRe: RegExp | null;
+}
+
+function compileGlossaryMatcher(entry: GlossaryEntry): CompiledGlossaryMatcher | null {
+  const key = normalizeTextForGlossarySearch(entry.key).trim();
+  if (!key) return null;
+  const lowerKey = key.toLowerCase();
+  const isAscii = ASCII_TERM_RE.test(key);
+
+  let exactMode: CompiledGlossaryMatcher['exactMode'];
+  let exactRe: RegExp | null = null;
+  let exactLookupFormsLower: string[] | null = null;
+
+  if (!isAscii) {
+    exactMode = 'non_ascii';
+  } else if (/^[A-Z0-9]{2,8}$/.test(key)) {
+    exactMode = 'all_caps';
+    exactRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(key)}(?:'s|s)?(?![A-Za-z0-9])`, 'g');
+    exactLookupFormsLower = [lowerKey];
+  } else if (key.length <= 5 && /^[A-Z]/.test(key)) {
+    exactMode = 'short_cap';
+    const baseForms = /^[a-z]+$/.test(lowerKey) ? generateEnglishSearchForms(lowerKey) : [lowerKey];
+    const capForms = Array.from(
+      new Set([key, ...baseForms.map((f) => f[0].toUpperCase() + f.slice(1))])
+    ).sort((a, b) => b.length - a.length);
+    const pattern = capForms.map(escapeRegExp).join('|');
+    exactRe = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?:'s|s|es)?(?![A-Za-z0-9])`, 'g');
+    exactLookupFormsLower = baseForms;
+  } else {
+    exactMode = 'phrase';
+    const forms = generatePhraseSearchForms(lowerKey).sort((a, b) => b.length - a.length);
+    const pattern = forms.map(escapeRegExp).join('|');
+    const endsWithAsciiLetters = forms.every((f) => /[a-z]$/.test(f));
+    const suffix = endsWithAsciiLetters ? "(?:'s|s|es)?" : '';
+    exactRe = new RegExp(`(?<![a-z0-9])(?:${pattern})${suffix}(?![a-z0-9])`, 'g');
+    exactLookupFormsLower = forms;
+  }
+
+  let acronym: string | null = null;
+  let acronymRe: RegExp | null = null;
+  let surname: string | null = null;
+  let surnameRe: RegExp | null = null;
+
+  if (isAscii) {
+    const words = key.split(/\s+/).filter(Boolean);
+    if (words.length >= 3) {
+      acronym = extractPhraseAcronym(key);
+      if (acronym) {
+        acronymRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(acronym)}(?![A-Za-z0-9])`, 'g');
+      }
+    }
+    surname = extractTightSurnameForMatch(key);
+    if (surname) {
+      surnameRe = new RegExp(
+        `(?<![A-Za-z0-9])${escapeRegExp(surname)}(?:'s)?(?![A-Za-z0-9])(?![ \\t]+[A-Z][a-z])`,
+        'g'
+      );
+    }
+  }
+
+  return {
+    entry,
+    key,
+    isAscii,
+    exactMode,
+    exactRe,
+    exactLookupFormsLower,
+    acronym,
+    acronymRe,
+    surname,
+    surnameRe
+  };
+}
+
+function matchCompiledEntryInNormalized(
+  matcher: CompiledGlossaryMatcher,
+  normRaw: string,
+  normLower: string
+): ChunkGlossaryMatch | null {
+  let sourceHits = 0;
+  let matchType: ChunkGlossaryMatch['matchType'] | null = null;
+
+  if (matcher.exactMode === 'non_ascii') {
+    let pos = 0;
+    const kLen = matcher.key.length;
+    while ((pos = normRaw.indexOf(matcher.key, pos)) !== -1) {
+      sourceHits++;
+      pos += kLen;
+    }
+    if (sourceHits > 0) matchType = 'exact';
+  } else if (matcher.exactMode === 'all_caps') {
+    matcher.exactRe!.lastIndex = 0;
+    const m = normRaw.match(matcher.exactRe!);
+    if (m) {
+      sourceHits = m.length;
+      matchType = 'acronym';
+    }
+  } else if (matcher.exactMode === 'short_cap') {
+    matcher.exactRe!.lastIndex = 0;
+    const m = normRaw.match(matcher.exactRe!);
+    if (m) {
+      sourceHits = m.length;
+      matchType = 'exact';
+    }
+  } else {
+    matcher.exactRe!.lastIndex = 0;
+    const m = normLower.match(matcher.exactRe!);
+    if (m) {
+      sourceHits = m.length;
+      matchType = 'exact';
+    }
+  }
+
+  if (sourceHits === 0 && matcher.acronym && matcher.acronymRe) {
+    if (hasAcronymInTargets(matcher.acronym, [normRaw], [normLower])) {
+      matcher.acronymRe.lastIndex = 0;
+      const m = normRaw.match(matcher.acronymRe);
+      sourceHits = m ? m.length : 1;
+      matchType = 'acronym';
+    }
+  }
+
+  if (sourceHits === 0 && matcher.surnameRe) {
+    matcher.surnameRe.lastIndex = 0;
+    const m = normRaw.match(matcher.surnameRe);
+    if (m) {
+      sourceHits = m.length;
+      matchType = 'surname';
+    }
+  }
+
+  if (sourceHits > 0 && matchType) {
+    return { entry: matcher.entry, sourceHits, matchType };
+  }
+  return null;
+}
+
 export function matchGlossaryEntriesForChunk(
   chunkRawText: string,
   entries: GlossaryEntry[]
@@ -868,83 +1407,10 @@ export function matchGlossaryEntriesForChunk(
   const matched: ChunkGlossaryMatch[] = [];
 
   for (const entry of entries) {
-    const key = normalizeTextForGlossarySearch(entry.key).trim();
-    if (!key) continue;
-    const lowerKey = key.toLowerCase();
-    const isAscii = ASCII_TERM_RE.test(key);
-    let sourceHits = 0;
-    let matchType: ChunkGlossaryMatch['matchType'] | null = null;
-
-    if (!isAscii) {
-      let pos = 0;
-      while ((pos = normRaw.indexOf(key, pos)) !== -1) {
-        sourceHits++;
-        pos += key.length;
-      }
-      if (sourceHits > 0) matchType = 'exact';
-    } else if (/^[A-Z0-9]{2,8}$/.test(key)) {
-      const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(key)}(?:'s|s)?(?![A-Za-z0-9])`, 'g');
-      const m = normRaw.match(re);
-      if (m) {
-        sourceHits = m.length;
-        matchType = 'acronym';
-      }
-    } else if (key.length <= 5 && /^[A-Z]/.test(key)) {
-      const baseForms = /^[a-z]+$/.test(lowerKey) ? generateEnglishSearchForms(lowerKey) : [lowerKey];
-      const capForms = Array.from(
-        new Set([key, ...baseForms.map((f) => f[0].toUpperCase() + f.slice(1))])
-      ).sort((a, b) => b.length - a.length);
-      const pattern = capForms.map(escapeRegExp).join('|');
-      const re = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?:'s|s|es)?(?![A-Za-z0-9])`, 'g');
-      const m = normRaw.match(re);
-      if (m) {
-        sourceHits = m.length;
-        matchType = 'exact';
-      }
-    } else {
-      const forms = generatePhraseSearchForms(lowerKey).sort((a, b) => b.length - a.length);
-      const pattern = forms.map(escapeRegExp).join('|');
-      const endsWithAsciiLetters = forms.every((f) => /[a-z]$/.test(f));
-      const suffix = endsWithAsciiLetters ? "(?:'s|s|es)?" : '';
-      const re = new RegExp(`(?<![a-z0-9])(?:${pattern})${suffix}(?![a-z0-9])`, 'g');
-      const m = normLower.match(re);
-      if (m) {
-        sourceHits = m.length;
-        matchType = 'exact';
-      }
-    }
-
-    if (sourceHits === 0 && isAscii) {
-      const words = key.split(/\s+/).filter(Boolean);
-      if (words.length >= 3) {
-        const acronym = extractPhraseAcronym(key);
-        if (acronym && hasAcronymInTargets(acronym, [normRaw], [normLower])) {
-          const acRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(acronym)}(?![A-Za-z0-9])`, 'g');
-          const m = normRaw.match(acRe);
-          sourceHits = m ? m.length : 1;
-          matchType = 'acronym';
-        }
-      }
-    }
-
-    if (sourceHits === 0 && isAscii) {
-      const surname = extractTightSurnameForMatch(key);
-      if (surname) {
-        const surnameRe = new RegExp(
-          `(?<![A-Za-z0-9])${escapeRegExp(surname)}(?:'s)?(?![A-Za-z0-9])(?![ \\t]+[A-Z][a-z])`,
-          'g'
-        );
-        const m = normRaw.match(surnameRe);
-        if (m) {
-          sourceHits = m.length;
-          matchType = 'surname';
-        }
-      }
-    }
-
-    if (sourceHits > 0 && matchType) {
-      matched.push({ entry, sourceHits, matchType });
-    }
+    const matcher = compileGlossaryMatcher(entry);
+    if (!matcher) continue;
+    const hit = matchCompiledEntryInNormalized(matcher, normRaw, normLower);
+    if (hit) matched.push(hit);
   }
 
   return matched;
@@ -984,6 +1450,26 @@ export function auditChunkSilentDrift(
   return alerts;
 }
 
+const PROTECTED_REPLACE_SEGMENT_RE =
+  /(```[\s\S]*?```|`[^`\n]+`|!\[[^\]]*\]\([^)]+\)|\]\([^)\s]+\)|(?<=[\u4e00-\u9fff])(?:<\/(?:b|strong|i|em|span|u|mark)>|\s)*[（(][A-Za-z0-9][A-Za-z0-9\s\-'.]{0,40}[)）]|<[^>]+>|\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\}|__FN_REF_[A-Za-z0-9_-]+__|\[\^[^\]]+\]|(?:\[|【)\s*FN_DEF[:：][\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|$))/g;
+
+function hasAcronymInSingleRaw(upperRe: RegExp, target: string): boolean {
+  if (!target) return false;
+  upperRe.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = upperRe.exec(target)) !== null) {
+    const before = target.slice(Math.max(0, match.index - 16), match.index);
+    const after = target.slice(match.index + match[0].length, match.index + match[0].length + 16);
+    const precededByAllCapsWord = /[A-Z]{2,}\s+$/.test(before);
+    const followedByAllCapsWord = /^\s+[A-Z]{2,}/.test(after);
+    if (precededByAllCapsWord || followedByAllCapsWord) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 export function filterGlossaryDeltaByPosterior(
   deltaGlossaryText: string,
   currentGlossaryText: string,
@@ -1012,43 +1498,43 @@ export function filterGlossaryDeltaByPosterior(
     }
   }
 
-  let lowerTargets: string[];
-  let rawTargets: string[] | undefined;
+  let extraLowerTargets: string[] = [];
+  let extraRawTargets: string[] = [];
   let sourceText: string | undefined = options?.sourceText;
   let posteriorChunks: PosteriorChunkInput[] | undefined;
   let alpha = GLOSSARY_CACHE_ALPHA;
 
   if (typeof posteriorTextOrPrecomputed === 'string') {
     const normRaw = normalizeTextForGlossarySearch(posteriorTextOrPrecomputed).trim();
-    rawTargets = normRaw ? [normRaw] : [];
-    lowerTargets = normRaw ? [normRaw.toLowerCase()] : [];
+    if (normRaw) {
+      extraRawTargets = [normRaw];
+      extraLowerTargets = [normRaw.toLowerCase()];
+    }
   } else {
     posteriorChunks = posteriorTextOrPrecomputed.posteriorChunks;
     if (typeof posteriorTextOrPrecomputed.alpha === 'number' && Number.isFinite(posteriorTextOrPrecomputed.alpha)) {
       alpha = posteriorTextOrPrecomputed.alpha;
     }
-    lowerTargets = posteriorTextOrPrecomputed.lowerTexts
+    extraLowerTargets = posteriorTextOrPrecomputed.lowerTexts
       .map((t) => normalizeTextForGlossarySearch(t).trim().toLowerCase())
       .filter(Boolean);
     if (posteriorTextOrPrecomputed.rawTexts) {
-      rawTargets = posteriorTextOrPrecomputed.rawTexts
+      extraRawTargets = posteriorTextOrPrecomputed.rawTexts
         .map((t) => normalizeTextForGlossarySearch(t).trim())
         .filter(Boolean);
-    }
-    if (posteriorChunks && posteriorChunks.length > 0) {
-      const normalizedChunks = posteriorChunks
-        .map((pc) => normalizeTextForGlossarySearch(pc.text).trim())
-        .filter(Boolean);
-      const chunkLowerTexts = normalizedChunks.map((t) => t.toLowerCase());
-      rawTargets = rawTargets && rawTargets.length > 0 ? [...rawTargets, ...normalizedChunks] : normalizedChunks;
-      lowerTargets = lowerTargets.length > 0 ? [...lowerTargets, ...chunkLowerTexts] : chunkLowerTexts;
     }
     if (sourceText === undefined) {
       sourceText = posteriorTextOrPrecomputed.sourceText;
     }
   }
 
-  if (lowerTargets.length === 0) {
+  const posteriorIndex =
+    posteriorChunks && posteriorChunks.length > 0 ? preparePosteriorChunks(posteriorChunks) : null;
+  const hasNonEmptyIndexedChunks = Boolean(posteriorIndex && posteriorIndex.hasNonEmpty);
+  const useIndexOnly =
+    Boolean(posteriorIndex) && extraRawTargets.length === 0 && extraLowerTargets.length === 0;
+
+  if (!hasNonEmptyIndexedChunks && extraLowerTargets.length === 0) {
     const fallbackEntries: GlossaryEntry[] = newCandidates.map((e) => ({ ...e, tier: 'core' as const }));
     return {
       filteredText: glossaryEntriesToOutputStr(fallbackEntries),
@@ -1061,16 +1547,214 @@ export function filterGlossaryDeltaByPosterior(
   }
 
   const shouldVerifyCasing = sourceText !== undefined || options?.verifyCasing === true;
-  const corpusRawTexts: string[] = shouldVerifyCasing
-    ? [
-        ...(sourceText ? [normalizeTextForGlossarySearch(sourceText).trim()] : []),
+  const sourceChunk = sourceText ? prepareSingleChunk({ chapterIndex: -1, text: sourceText }) : null;
+
+  let lowerTargets: string[] = extraLowerTargets;
+  let rawTargets: string[] | undefined = extraRawTargets.length > 0 ? extraRawTargets : undefined;
+  let corpusRawTexts: string[] = [];
+
+  if (!useIndexOnly) {
+    const chunkRawTexts = posteriorIndex
+      ? posteriorIndex.items.map((it) => it.normRaw).filter(Boolean)
+      : [];
+    const chunkLowerTexts = posteriorIndex
+      ? posteriorIndex.items.map((it) => it.normLower).filter(Boolean)
+      : [];
+    if (chunkRawTexts.length > 0) {
+      rawTargets = rawTargets && rawTargets.length > 0 ? [...rawTargets, ...chunkRawTexts] : chunkRawTexts;
+      lowerTargets = lowerTargets.length > 0 ? [...lowerTargets, ...chunkLowerTexts] : chunkLowerTexts;
+    }
+    if (shouldVerifyCasing) {
+      corpusRawTexts = [
+        ...(sourceChunk?.normRaw ? [sourceChunk.normRaw] : []),
         ...(rawTargets || [])
-      ].filter(Boolean)
-    : [];
+      ];
+    }
+  }
 
   const keptEntries: GlossaryEntry[] = [];
-  const matchesAnyTarget = (term: string) =>
-    lowerTargets.some((target) => hasTermInLowerText(term, target));
+
+  const matchesAnyTarget = (term: string): boolean => {
+    if (!useIndexOnly) {
+      return lowerTargets.some((target) => hasTermInLowerText(term, target));
+    }
+    if (!term || !posteriorIndex) return false;
+    const normTerm = normalizeTextForGlossarySearch(term).toLowerCase();
+    if (!normTerm) return false;
+    if (ASCII_TERM_RE.test(normTerm) && normTerm.length <= 5) {
+      const boundaryRe = new RegExp(`(?<![a-z0-9])${escapeRegExp(normTerm)}(?:s|es)?(?![a-z0-9])`);
+      const cand = getCandidateChunkIndicesForBoundaryForm(normTerm, posteriorIndex, true);
+      if (cand !== null) {
+        return cand.some((idx) => boundaryRe.test(posteriorIndex.items[idx].normLower));
+      }
+      return posteriorIndex.items.some((item) => item.normLower && boundaryRe.test(item.normLower));
+    }
+    if (/^[a-z0-9]+$/.test(normTerm) && posteriorIndex.hasTokenAtAll(normTerm)) {
+      return true;
+    }
+    if (!normTerm.includes('\u0000')) {
+      if (normTerm.length >= 3 && !posteriorIndex.hasTrigramCandidate(normTerm)) {
+        return false;
+      }
+      return posteriorIndex.getJoinedLower().includes(normTerm);
+    }
+    return posteriorIndex.items.some((item) => item.normLower.includes(normTerm));
+  };
+
+  const countOccurrencesIndexed = (forms: string[], cap: number): number => {
+    if (!useIndexOnly || !posteriorIndex) {
+      return countTermOccurrencesInLowerTexts(forms, lowerTargets, cap);
+    }
+    const uniqueNorm = Array.from(
+      new Set(
+        forms
+          .map((f) => normalizeTextForGlossarySearch(f).trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ).sort((a, b) => b.length - a.length);
+    if (uniqueNorm.length === 0) return 0;
+
+    const endsWithAsciiLetters = uniqueNorm.every((f) => /[a-z]$/.test(f));
+    const pattern = uniqueNorm.map(escapeRegExp).join('|');
+    const suffix = endsWithAsciiLetters ? '(?:s|es)?' : '';
+    const countRe = new RegExp(`(?<![a-z0-9])(?:${pattern})${suffix}(?![a-z0-9])`, 'g');
+
+    const cand = getCandidateChunkIndicesForForms(uniqueNorm, posteriorIndex, true);
+    let total = 0;
+    if (cand !== null) {
+      for (const idx of cand) {
+        const target = posteriorIndex.items[idx].normLower;
+        if (!target) continue;
+        countRe.lastIndex = 0;
+        while (countRe.exec(target) !== null) {
+          total++;
+          if (total >= cap) return total;
+        }
+      }
+      return total;
+    }
+    for (const item of posteriorIndex.items) {
+      if (!item.normLower) continue;
+      countRe.lastIndex = 0;
+      while (countRe.exec(item.normLower) !== null) {
+        total++;
+        if (total >= cap) return total;
+      }
+    }
+    return total;
+  };
+
+  const isDemotedIndexed = (normKey: string): boolean => {
+    if (!shouldVerifyCasing || !isSimpleTitleCaseAsciiTerm(normKey)) {
+      return false;
+    }
+    if (!useIndexOnly || !posteriorIndex) {
+      return isDemotedToLowercaseByCorpusCasing(normKey, corpusRawTexts);
+    }
+
+    const lowerKey = normKey.toLowerCase();
+    const lowerForms = generatePhraseSearchForms(lowerKey);
+    const uniqueLower = Array.from(new Set(lowerForms.filter(Boolean))).sort((a, b) => b.length - a.length);
+    if (uniqueLower.length === 0) return false;
+    const endsLower = uniqueLower.every((f) => /[a-z]$/.test(f));
+    const lowerRe = new RegExp(
+      `(?<![A-Za-z0-9])(?:${uniqueLower.map(escapeRegExp).join('|')})${endsLower ? '(?:s|es)?' : ''}(?![A-Za-z0-9])`
+    );
+
+    let hasLower = Boolean(sourceChunk?.normRaw && lowerRe.test(sourceChunk.normRaw));
+    if (!hasLower) {
+      const candLower = getCandidateChunkIndicesForForms(uniqueLower, posteriorIndex, true);
+      if (candLower !== null) {
+        hasLower = candLower.some((idx) => lowerRe.test(posteriorIndex.items[idx].normRaw));
+      } else {
+        hasLower = posteriorIndex.items.some((item) => item.normRaw && lowerRe.test(item.normRaw));
+      }
+    }
+    if (!hasLower) return false;
+
+    const isSingleAsciiWord = /^[a-z]+$/.test(lowerKey);
+    const titleForms = isSingleAsciiWord
+      ? lowerForms.map((f) => f[0].toUpperCase() + f.slice(1))
+      : Array.from(
+          new Set([
+            normKey,
+            ...lowerForms.map((f) =>
+              f.replace(/(^|[\s-])([a-z])/g, (_, sep, ch) => `${sep}${ch.toUpperCase()}`)
+            )
+          ])
+        );
+
+    const midRe = buildMidSentenceCapitalizedRegex(titleForms);
+    if (!midRe) return true;
+
+    if (sourceChunk?.normRaw) {
+      const srcBody = getChunkBodyWithoutHeadings(sourceChunk);
+      if (hasMidSentenceCapitalizedInBody(midRe, srcBody)) {
+        return false;
+      }
+    }
+
+    const titleLookup = titleForms.map((f) => f.toLowerCase());
+    const candTitle = getCandidateChunkIndicesForForms(titleLookup, posteriorIndex, true);
+    if (candTitle !== null) {
+      for (const idx of candTitle) {
+        const body = getChunkBodyWithoutHeadings(posteriorIndex.items[idx]);
+        if (hasMidSentenceCapitalizedInBody(midRe, body)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    for (const item of posteriorIndex.items) {
+      if (!item.normRaw) continue;
+      const body = getChunkBodyWithoutHeadings(item);
+      if (hasMidSentenceCapitalizedInBody(midRe, body)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const hasCapComponentIndexed = (comp: string): boolean => {
+    if (!useIndexOnly || !posteriorIndex) {
+      return rawTargets && rawTargets.length > 0
+        ? hasCapitalizedComponentInRawTexts(comp, rawTargets)
+        : generateEnglishSearchForms(comp.toLowerCase()).some((variant) => matchesAnyTarget(variant));
+    }
+    if (!comp) return false;
+    const lower = comp.toLowerCase();
+    const baseForms = /^[a-z]+$/.test(lower) ? generateEnglishSearchForms(lower) : [lower];
+    const casedForms = new Set<string>([comp, comp.toUpperCase()]);
+    for (const f of baseForms) {
+      if (!f) continue;
+      casedForms.add(f[0].toUpperCase() + f.slice(1));
+      casedForms.add(f.toUpperCase());
+    }
+    const pattern = Array.from(casedForms)
+      .sort((a, b) => b.length - a.length)
+      .map(escapeRegExp)
+      .join('|');
+    const re = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?:'s|s|es)?(?![A-Za-z0-9])`);
+    const cand = getCandidateChunkIndicesForForms(baseForms, posteriorIndex, true);
+    if (cand !== null) {
+      return cand.some((idx) => re.test(posteriorIndex.items[idx].normRaw));
+    }
+    return posteriorIndex.items.some((item) => item.normRaw && re.test(item.normRaw));
+  };
+
+  const hasAcronymIndexed = (upperAcronym: string): boolean => {
+    if (!useIndexOnly || !posteriorIndex) {
+      return hasAcronymInTargets(upperAcronym, rawTargets, lowerTargets);
+    }
+    if (!upperAcronym) return false;
+    const upperRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(upperAcronym)}(?![A-Za-z0-9])`, 'g');
+    const cand = getCandidateChunkIndicesForBoundaryForm(upperAcronym.toLowerCase(), posteriorIndex, false);
+    if (cand !== null) {
+      return cand.some((idx) => hasAcronymInSingleRaw(upperRe, posteriorIndex.items[idx].normRaw));
+    }
+    return posteriorIndex.items.some((item) => hasAcronymInSingleRaw(upperRe, item.normRaw));
+  };
 
   for (const entry of newCandidates) {
     const { key, value: val } = entry;
@@ -1079,11 +1763,11 @@ export function filterGlossaryDeltaByPosterior(
 
     const treatAsLowercaseCommon =
       isAllLowercaseAsciiTerm(normKey) ||
-      (shouldVerifyCasing && isDemotedToLowercaseByCorpusCasing(normKey, corpusRawTexts));
+      isDemotedIndexed(normKey);
 
     if (treatAsLowercaseCommon) {
       const forms = generatePhraseSearchForms(lowerKey);
-      if (countTermOccurrencesInLowerTexts(forms, lowerTargets, 3) >= 3) {
+      if (countOccurrencesIndexed(forms, 3) >= 3) {
         keptEntries.push({ key, value: val });
       }
       continue;
@@ -1115,11 +1799,7 @@ export function filterGlossaryDeltaByPosterior(
         keptEntries.push({ key, value: val });
         continue;
       }
-      const matchedComponent = components.find((comp) =>
-        rawTargets && rawTargets.length > 0
-          ? hasCapitalizedComponentInRawTexts(comp, rawTargets)
-          : generateEnglishSearchForms(comp.toLowerCase()).some((variant) => matchesAnyTarget(variant))
-      );
+      const matchedComponent = components.find((comp) => hasCapComponentIndexed(comp));
       if (matchedComponent) {
         keptEntries.push({ key, value: val });
         continue;
@@ -1128,7 +1808,7 @@ export function filterGlossaryDeltaByPosterior(
 
     if (words.length >= 3) {
       const acronym = extractPhraseAcronym(normKey);
-      if (acronym && hasAcronymInTargets(acronym, rawTargets, lowerTargets)) {
+      if (acronym && hasAcronymIndexed(acronym)) {
         keptEntries.push({ key, value: val });
         continue;
       }
@@ -1138,17 +1818,65 @@ export function filterGlossaryDeltaByPosterior(
   let coreCount = 0;
   let chunkCount = 0;
   const tieredEntries: GlossaryEntry[] = keptEntries.map((entry) => {
-    if (!posteriorChunks || posteriorChunks.length === 0) {
+    if (!posteriorIndex || posteriorIndex.items.length === 0) {
       coreCount++;
       return { key: entry.key, value: entry.value, tier: 'core' as const };
     }
-    const R = posteriorChunks.length;
+    const R = posteriorIndex.items.length;
     let k = 0;
     const hitChapters = new Set<number>();
-    for (const pc of posteriorChunks) {
-      if (matchGlossaryEntriesForChunk(pc.text, [entry]).length > 0) {
-        k++;
-        hitChapters.add(pc.chapterIndex);
+    const matcher = compileGlossaryMatcher(entry);
+    if (matcher) {
+      let candIndices: number[] | null = null;
+      if (matcher.isAscii && matcher.exactLookupFormsLower) {
+        const exactCand = getCandidateChunkIndicesForForms(
+          matcher.exactLookupFormsLower,
+          posteriorIndex,
+          true
+        );
+        if (exactCand !== null) {
+          const lists: number[][] = [exactCand];
+          let ok = true;
+          if (matcher.acronym) {
+            const acCand = getCandidateChunkIndicesForBoundaryForm(
+              matcher.acronym.toLowerCase(),
+              posteriorIndex,
+              false
+            );
+            if (acCand === null) ok = false;
+            else if (acCand.length > 0) lists.push(acCand);
+          }
+          if (ok && matcher.surname) {
+            const snCand = getCandidateChunkIndicesForBoundaryForm(
+              matcher.surname.toLowerCase(),
+              posteriorIndex,
+              false
+            );
+            if (snCand === null) ok = false;
+            else if (snCand.length > 0) lists.push(snCand);
+          }
+          if (ok) {
+            candIndices = unionSortedLists(lists);
+          }
+        }
+      }
+
+      if (candIndices !== null) {
+        for (const idx of candIndices) {
+          const item = posteriorIndex.items[idx];
+          if (matchCompiledEntryInNormalized(matcher, item.normRaw, item.normLower) !== null) {
+            k++;
+            hitChapters.add(item.chapterIndex);
+          }
+        }
+      } else {
+        for (const item of posteriorIndex.items) {
+          if (!item.normRaw) continue;
+          if (matchCompiledEntryInNormalized(matcher, item.normRaw, item.normLower) !== null) {
+            k++;
+            hitChapters.add(item.chapterIndex);
+          }
+        }
       }
     }
     const isCore = hitChapters.size >= 2 && k > 1 + alpha * Math.max(0, R - 1);
@@ -1246,6 +1974,14 @@ export function reconcileGlossaryDrift(
     }
   }
 
+  let lowerFixedText = fixedText.toLowerCase();
+  const fnKeys = chunkFootnotes ? Object.keys(chunkFootnotes) : [];
+  const lowerFootnotes: Record<string, string> = {};
+  for (const fnId of fnKeys) {
+    const fnVal = chunkFootnotes![fnId];
+    if (fnVal) lowerFootnotes[fnId] = fnVal.toLowerCase();
+  }
+
   for (const { key: rawKey, value: rawEstablishedVal } of baseEntries) {
     const key = rawKey.trim();
     const establishedVal = stripTrailingParenNote(rawEstablishedVal);
@@ -1258,19 +1994,24 @@ export function reconcileGlossaryDrift(
     if (lowerKey === lowerEst || lowerEst.includes(lowerKey)) continue;
 
     let count = 0;
-    const bodyRes = safeReplaceKeyword(fixedText, key, establishedVal, { caseInsensitive: true });
-    if (bodyRes.count > 0) {
-      fixedText = bodyRes.replacedText;
-      count += bodyRes.count;
+    if (lowerFixedText.includes(lowerKey)) {
+      const bodyRes = safeReplaceKeyword(fixedText, key, establishedVal, { caseInsensitive: true });
+      if (bodyRes.count > 0) {
+        fixedText = bodyRes.replacedText;
+        lowerFixedText = fixedText.toLowerCase();
+        count += bodyRes.count;
+      }
     }
 
     if (chunkFootnotes) {
-      for (const fnId of Object.keys(chunkFootnotes)) {
-        const fnVal = chunkFootnotes[fnId];
-        if (fnVal) {
+      for (const fnId of fnKeys) {
+        const lowerFnVal = lowerFootnotes[fnId];
+        if (lowerFnVal && lowerFnVal.includes(lowerKey)) {
+          const fnVal = chunkFootnotes[fnId];
           const fnRes = safeReplaceKeyword(fnVal, key, establishedVal, { caseInsensitive: true });
           if (fnRes.count > 0) {
             chunkFootnotes[fnId] = fnRes.replacedText;
+            lowerFootnotes[fnId] = fnRes.replacedText.toLowerCase();
             count += fnRes.count;
           }
         }
@@ -1300,28 +2041,46 @@ export function safeReplaceKeyword(
   if (!content || !oldWord || !oldWord.trim() || oldWord === newWord) {
     return { replacedText: content, count: 0 };
   }
-  const protectedPattern =
-    /(```[\s\S]*?```|`[^`\n]+`|!\[[^\]]*\]\([^)]+\)|\]\([^)\s]+\)|(?<=[\u4e00-\u9fff])(?:<\/(?:b|strong|i|em|span|u|mark)>|\s)*[（(][A-Za-z0-9][A-Za-z0-9\s\-'.]{0,40}[)）]|<[^>]+>|\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\}|__FN_REF_[A-Za-z0-9_-]+__|\[\^[^\]]+\]|(?:\[|【)\s*FN_DEF[:：][\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|$))/g;
 
   const trimmedOld = oldWord.trim();
   const isAsciiPhrase =
     /^[A-Za-z0-9]$/.test(trimmedOld) ||
     /^[A-Za-z0-9][A-Za-z0-9\s\-'.]*[A-Za-z0-9]$/.test(trimmedOld);
+
+  const needle = isAsciiPhrase ? trimmedOld : oldWord;
+  if (!options?.caseInsensitive) {
+    if (!content.includes(needle)) {
+      return { replacedText: content, count: 0 };
+    }
+  } else if (/^[\x00-\x7F]+$/.test(needle)) {
+    if (!content.toLowerCase().includes(needle.toLowerCase())) {
+      return { replacedText: content, count: 0 };
+    }
+  }
+
   const flags = options?.caseInsensitive ? 'gi' : 'g';
-  const createRegex = () =>
-    isAsciiPhrase
-      ? new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmedOld)}(?![A-Za-z0-9])`, flags)
-      : new RegExp(escapeRegExp(oldWord), flags);
+  const regex = isAsciiPhrase
+    ? new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmedOld)}(?![A-Za-z0-9])`, flags)
+    : new RegExp(escapeRegExp(oldWord), flags);
+
+  PROTECTED_REPLACE_SEGMENT_RE.lastIndex = 0;
+  let match = PROTECTED_REPLACE_SEGMENT_RE.exec(content);
+  if (match === null) {
+    let count = 0;
+    const replacedText = content.replace(regex, () => {
+      count++;
+      return newWord;
+    });
+    return { replacedText, count };
+  }
 
   let count = 0;
   const parts: string[] = [];
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = protectedPattern.exec(content)) !== null) {
+  while (match !== null) {
     const prose = content.substring(lastIndex, match.index);
     if (prose) {
-      const regex = createRegex();
       const replacedProse = prose.replace(regex, () => {
         count++;
         return newWord;
@@ -1330,11 +2089,11 @@ export function safeReplaceKeyword(
     }
     parts.push(match[0]);
     lastIndex = match.index + match[0].length;
+    match = PROTECTED_REPLACE_SEGMENT_RE.exec(content);
   }
 
   const trailingProse = content.substring(lastIndex);
   if (trailingProse) {
-    const regex = createRegex();
     const replacedTrailing = trailingProse.replace(regex, () => {
       count++;
       return newWord;

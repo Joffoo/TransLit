@@ -32,7 +32,6 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   };
 }
 
-// 1. Empty storage returns empty store
 {
   const storage = createMemoryStorage();
   const store = loadApiProfileStore(storage);
@@ -42,7 +41,6 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.deepEqual(getEffectiveApiConfig(store), { baseUrl: '', apiKey: '', modelName: '' });
 }
 
-// 2. Empty legacy config does not create a junk profile
 {
   const storage = createMemoryStorage({
     [LEGACY_API_CONFIG_STORAGE_KEY]: JSON.stringify({ baseUrl: '', apiKey: '  ', modelName: '' }),
@@ -52,7 +50,6 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.equal(store.activeProfileId, null);
 }
 
-// 3. Non-empty legacy config migrates automatically to '默认配置' and persists
 {
   const storage = createMemoryStorage({
     [LEGACY_API_CONFIG_STORAGE_KEY]: JSON.stringify({
@@ -71,7 +68,6 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.ok(storage.data[API_PROFILES_STORAGE_KEY], 'migrated store should be persisted');
 }
 
-// 4. Corrupted JSON in storage falls back safely without throwing
 {
   const storage = createMemoryStorage({
     [API_PROFILES_STORAGE_KEY]: '{not-valid-json',
@@ -83,12 +79,10 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.equal(hasValidApiProfileStore(storage), false);
 }
 
-// 5. Create, update, duplicate, select, delete, and legacy sync
 {
   const storage = createMemoryStorage();
   let store = loadApiProfileStore(storage);
 
-  // Upsert when empty auto-creates a profile
   store = upsertActiveProfileFromFields(store, {
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     apiKey: 'nvapi-111',
@@ -98,22 +92,22 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.equal(store.profiles[0].name, '默认配置');
   const firstId = store.profiles[0].id;
 
-  // Create second profile with unique name collision handling
   const created1 = createProfile(store, {
     name: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
     apiKey: 'sk-222',
     modelName: 'gpt-4.1',
+    reasoningEffort: 'low',
   });
   store = created1.store;
   assert.equal(store.profiles.length, 2);
   assert.equal(store.activeProfileId, created1.profile.id);
+  assert.equal(getEffectiveApiConfig(store).reasoningEffort, 'low');
 
   const created2 = createProfile(store, { name: 'OpenAI' });
   store = created2.store;
   assert.equal(created2.profile.name, 'OpenAI 2');
 
-  // Duplicate first profile
   const dup = duplicateProfile(store, firstId);
   assert.ok(dup);
   store = dup.store;
@@ -121,12 +115,18 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.equal(dup.profile.apiKey, 'nvapi-111');
   assert.equal(store.activeProfileId, dup.profile.id);
 
-  // Update active profile
-  store = updateProfile(store, dup.profile.id, { modelName: 'deepseek-ai/deepseek-v3.2', name: 'NVIDIA DeepSeek' });
+  store = updateProfile(store, dup.profile.id, {
+    modelName: 'deepseek-ai/deepseek-v3.2',
+    name: 'NVIDIA DeepSeek',
+    reasoningEffort: 'none',
+  });
   assert.equal(getActiveProfile(store)?.modelName, 'deepseek-ai/deepseek-v3.2');
   assert.equal(getActiveProfile(store)?.name, 'NVIDIA DeepSeek');
+  assert.equal(getActiveProfile(store)?.reasoningEffort, 'none');
 
-  // Select first profile & save -> legacy key should sync to first profile
+  store = updateProfile(store, dup.profile.id, { reasoningEffort: 'default' });
+  assert.equal(getActiveProfile(store)?.reasoningEffort, undefined);
+
   store = selectProfile(store, firstId);
   saveApiProfileStore(store, storage);
   const reloaded = loadApiProfileStore(storage);
@@ -136,13 +136,11 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.equal(syncedLegacy.apiKey, 'nvapi-111');
   assert.equal(syncedLegacy.modelName, 'minimaxai/minimax-m2.1');
 
-  // Delete active profile -> falls back to next profile cleanly
   store = deleteProfile(reloaded, firstId);
   assert.equal(store.profiles.length, 3);
   assert.ok(store.activeProfileId);
   assert.notEqual(store.activeProfileId, firstId);
 
-  // Delete remaining profiles -> activeProfileId becomes null
   for (const p of [...store.profiles]) {
     store = deleteProfile(store, p.id);
   }

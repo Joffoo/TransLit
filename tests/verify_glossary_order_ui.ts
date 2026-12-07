@@ -48,7 +48,6 @@ async function buildTestEpub(outPath: string): Promise<void> {
 </ncx>`
   );
 
-  // Chapter 1 spans 2 chunks (> 3000 chars total) so we test multi-chunk Prefix Caching too
   const p1 = `${'Narrative introduction sentence for part one. '.repeat(55)}Zebra and Alex discussed 1984 and heroin in detail.`;
   const p2 = `${'Continuation narrative paragraph for part two. '.repeat(55)}Later Alpha met 007 while Zebra, Alex, 1984, heroin, and heroin reappeared.`;
   zip.file(
@@ -56,7 +55,6 @@ async function buildTestEpub(outPath: string): Promise<void> {
     `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1><p>${p1}</p><p>${p2}</p></body></html>`
   );
 
-  // Chapter 2 mentions all prior terms + Beta so posterior filter keeps every candidate
   zip.file(
     'OEBPS/Text/ch2.xhtml',
     `<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 2</h1><p>In the finale, Zebra, 1984, Alex, Alpha, 007, and Beta concluded the case against heroin.</p></body></html>`
@@ -73,7 +71,6 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
       const res = await fetch(url);
       if (res.ok) return;
     } catch {
-      // retry
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -82,6 +79,7 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
 
 function createMockLlmHandler() {
   const translationSystemPrompts: string[] = [];
+  const translationUserPrompts: string[] = [];
   const optimizerSystemPrompts: string[] = [];
   let translationCallIndex = 0;
 
@@ -104,8 +102,6 @@ function createMockLlmHandler() {
     }
     if (sysMsg.includes('术语表审查专家')) {
       optimizerSystemPrompts.push(sysMsg);
-      // Intentionally scramble output alphabetically, add Markdown bullets/backticks/full-width ＝,
-      // drop heroin, strip (女), and add commentary. Also echo BulkNewTerm / ＡＬＰＨＡ when present in input.
       const lines = [
         'Note: cleaned glossary below',
         '- `007`=邦德',
@@ -124,12 +120,14 @@ function createMockLlmHandler() {
       return lines.join('\n');
     }
     translationSystemPrompts.push(sysMsg);
+    translationUserPrompts.push(userMsg);
     return translationReplies[translationCallIndex++] || translationReplies[translationReplies.length - 1];
   };
 
   return {
     baseUrl: 'https://mock-llm.translit.test/v1',
     translationSystemPrompts,
+    translationUserPrompts,
     optimizerSystemPrompts,
     handlePayload,
   };
@@ -201,7 +199,6 @@ async function main() {
 
     await page.goto(serverUrl, { waitUntil: 'networkidle' });
 
-    // Clean state and seed API profile pointing to local mock server
     await page.evaluate(async (apiBaseUrl: string) => {
       const dbs = (await window.indexedDB.databases?.()) || [];
       for (const db of dbs) {
@@ -229,7 +226,6 @@ async function main() {
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForTimeout(300);
 
-    // Disable two-step proofreading so chunk size is 3000 (2 chunks for Ch1 + 1 chunk for Ch2)
     const twoStepLabel = page.locator('label[title*="两步"]').first();
     if ((await twoStepLabel.count()) > 0) {
       await twoStepLabel.click();
@@ -237,18 +233,14 @@ async function main() {
       await page.locator('label:has-text("两步翻译")').click();
     }
 
-    // Upload test EPUB
     const fileInput = page.locator('input[type="file"][accept*=".epub"]').first();
     await fileInput.setInputFiles(tmpEpub);
     await page.getByRole('button', { name: /章节目录 \(2\)/ }).waitFor({ timeout: 10000 });
 
-    // Start translation
     await page.getByRole('button', { name: /继续翻译|开始翻译/ }).click();
 
-    // Wait for completion ("重新导出" button or status "已完成")
     await page.locator('text=全部完成').waitFor({ timeout: 20000 });
 
-    // 1. Verify Prefix Caching invariant across translation chunks
     assert.equal(mockLlm.translationSystemPrompts.length, 3, 'Expected 3 translation chunk calls');
     assert.ok(
       mockLlm.translationSystemPrompts[1].endsWith(
@@ -262,33 +254,35 @@ async function main() {
     );
     assert.ok(
       mockLlm.translationSystemPrompts[2].endsWith(
-        'CURRENT GLOSSARY:\nZebra=斑马\n1984=一九八四\nheroin=海洛因\nAlex=亚历克斯(女)\nAlpha=阿尔法\n007=邦德'
+        'CURRENT GLOSSARY:\nZebra=斑马\n1984=一九八四\nheroin=海洛因\nAlex=亚历克斯(女)'
       ),
       `Chunk 2 glossary mismatch: ${mockLlm.translationSystemPrompts[2].slice(-200)}`
     );
-    console.log('  [PASS] Multi-chunk translation preserved chronological Prefix Caching');
+    assert.ok(
+      mockLlm.translationUserPrompts[2].includes('CHUNK GLOSSARY:\nAlpha=阿尔法\n007=邦德'),
+      `Chunk 2 user prompt should include chunk glossary: ${mockLlm.translationUserPrompts[2].slice(0, 200)}`
+    );
+    console.log('  [PASS] Multi-chunk translation preserved chronological Prefix Caching & L1/L2 tier split');
 
-    // 2. Open Glossary tab and check UI table order (NOT alphabetical!)
     await page.getByRole('button', { name: /全书术语库 \(7\)/ }).click();
     await page.waitForTimeout(200);
 
     const rowsAfterTranslate = await readGlossaryTableRows(page);
     assert.deepEqual(
       rowsAfterTranslate.map((r) => r.key),
-      ['Zebra', '1984', 'heroin', 'Alex', 'Alpha', '007', 'Beta']
+      ['Zebra', '1984', 'heroin', 'Alex', 'Beta', 'Alpha', '007']
     );
-    console.log('  [PASS] Glossary UI table renders in strict chronological order');
+    await page.locator('table tbody tr:has-text("局部术语 (2)")').waitFor({ timeout: 5000 });
+    console.log('  [PASS] Glossary UI table renders core-first append-only order with tier divider');
 
-    // Check bulk text view order matches table order
     await page.getByRole('button', { name: '切换纯文本' }).click();
     const bulkTextBeforeClean = await page.locator('textarea').last().inputValue();
     assert.equal(
       bulkTextBeforeClean,
-      'Zebra=斑马\n1984=一九八四\nheroin=海洛因\nAlex=亚历克斯(女)\nAlpha=阿尔法\n007=邦德\nBeta=贝塔'
+      'Zebra=斑马\n1984=一九八四\nheroin=海洛因\nAlex=亚历克斯(女)\nBeta=贝塔\nAlpha=阿尔法\n007=邦德'
     );
     await page.getByRole('button', { name: '切换表格' }).click();
 
-    // 3. Click "智能去重净化" (mock LLM scrambles alphabetically & strips gender tag!)
     await page.getByRole('button', { name: /智能去重净化/ }).click();
     await page.getByRole('button', { name: /全书术语库 \(6\)/ }).waitFor({ timeout: 10000 });
     await page.waitForTimeout(200);
@@ -299,13 +293,12 @@ async function main() {
       { key: 'Zebra', value: '斑马' },
       { key: '1984', value: '一九八四' },
       { key: 'Alex', value: '亚历克斯(女)' },
+      { key: 'Beta', value: '贝塔' },
       { key: 'Alpha', value: '阿尔法' },
       { key: '007', value: '邦德' },
-      { key: 'Beta', value: '贝塔' },
     ]);
-    console.log('  [PASS] Smart Deduplication ("智能去重净化") preserved strict chronological order & gender tags');
+    console.log('  [PASS] Smart Deduplication ("智能去重净化") preserved core-first order & gender tags');
 
-    // 4. Reload browser page and verify real IndexedDB restores exact chronological order
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /全书术语库 \(6\)/ }).waitFor({ timeout: 10000 });
     await page.getByRole('button', { name: /全书术语库 \(6\)/ }).click();
@@ -314,24 +307,23 @@ async function main() {
     const rowsAfterReload = await readGlossaryTableRows(page);
     assert.deepEqual(
       rowsAfterReload.map((r) => r.key),
-      ['Zebra', '1984', 'Alex', 'Alpha', '007', 'Beta']
+      ['Zebra', '1984', 'Alex', 'Beta', 'Alpha', '007']
     );
-    console.log('  [PASS] Real IndexedDB reload restored strict chronological order');
+    console.log('  [PASS] Real IndexedDB reload restored core-first chronological order');
 
-    // 5. Test in-place rename (to alphabetically first key) + add term at tail + save + reload
     const secondKeyInput = page.locator('table tbody tr').nth(1).locator('input[type="text"]').first();
     await secondKeyInput.click();
     await secondKeyInput.fill('AAA_InPlace');
     await secondKeyInput.blur();
 
     await page.getByRole('button', { name: /新增术语/ }).click();
-    const lastRow = page.locator('table tbody tr').last();
-    const lastKeyInput = lastRow.locator('input[type="text"]').first();
-    const lastValInput = lastRow.locator('input[type="text"]').nth(1);
-    await lastKeyInput.click();
-    await lastKeyInput.fill('000_AddedLast');
-    await lastKeyInput.blur();
-    await lastValInput.fill('末尾新词');
+    const addedCoreRow = page.locator('table tbody tr').nth(4);
+    const addedKeyInput = addedCoreRow.locator('input[type="text"]').first();
+    const addedValInput = addedCoreRow.locator('input[type="text"]').nth(1);
+    await addedKeyInput.click();
+    await addedKeyInput.fill('000_AddedLast');
+    await addedKeyInput.blur();
+    await addedValInput.fill('末尾新词');
 
     await page.getByRole('button', { name: /保存修改/ }).click();
     await page.waitForTimeout(300);
@@ -344,11 +336,10 @@ async function main() {
     const rowsAfterManualEdit = await readGlossaryTableRows(page);
     assert.deepEqual(
       rowsAfterManualEdit.map((r) => r.key),
-      ['Zebra', 'AAA_InPlace', 'Alex', 'Alpha', '007', 'Beta', '000_AddedLast']
+      ['Zebra', 'AAA_InPlace', 'Alex', 'Beta', '000_AddedLast', 'Alpha', '007']
     );
-    console.log('  [PASS] Manual in-place rename & append preserved chronological order across reload');
+    console.log('  [PASS] Manual in-place rename & append preserved core-first chronological order across reload');
 
-    // 6. Test legacy v3 IndexedDB (plain string values) automatic chronological migration on reload
     await page.evaluate(async () => {
       await new Promise<void>((resolve, reject) => {
         const req = indexedDB.open('epub_translator_db', 3);
@@ -358,7 +349,6 @@ async function main() {
           const tx = db.transaction('glossary', 'readwrite');
           const store = tx.objectStore('glossary');
           store.clear();
-          // Seed legacy plain-string values (no `order` metadata)
           store.put('斑马', 'Zebra');
           store.put('一九八四', '1984');
           store.put('亚历克斯(女)', 'Alex');
@@ -386,13 +376,11 @@ async function main() {
     );
     console.log('  [PASS] Legacy v3 IndexedDB plain-string glossary auto-migrated to chronological order');
 
-    // 7. Bulk Edit -> Toggle to Table View preserves edits & Smart Cleanup cleans unsaved edits in order
     await page.getByRole('button', { name: '切换纯文本' }).click();
     const bulkArea = page.locator('textarea').last();
     const currentBulk = await bulkArea.inputValue();
     await bulkArea.fill(`${currentBulk}\nＡＬＰＨＡ=全角重复\nBulkNewTerm=纯文本新增`);
 
-    // Switch back to Table View WITHOUT clicking Save -> edits must NOT vanish!
     await page.getByRole('button', { name: '切换表格' }).click();
     await page.waitForTimeout(150);
     const rowsAfterBulkToggle = await readGlossaryTableRows(page);
@@ -401,7 +389,6 @@ async function main() {
       ['Zebra', '1984', 'Alex', 'Alpha', '007', 'Beta', 'ＡＬＰＨＡ', 'BulkNewTerm']
     );
 
-    // Click Smart Cleanup directly on unsaved edits -> deduplicates ＡＬＰＨＡ to Alpha's slot & keeps BulkNewTerm at tail
     await page.getByRole('button', { name: /智能去重净化/ }).click();
     await page.getByRole('button', { name: /全书术语库 \(7\)/ }).waitFor({ timeout: 10000 });
     await page.waitForTimeout(200);
@@ -412,11 +399,9 @@ async function main() {
     );
     console.log('  [PASS] Bulk->Table toggle & Smart Cleanup on unsaved edits preserved exact chronological order');
 
-    // 8. Direct key rename + immediate Save click WITHOUT explicit blur first
     const firstKeyInput = page.locator('table tbody tr').nth(1).locator('input[type="text"]').first();
     await firstKeyInput.click();
     await firstKeyInput.fill('000_DirectSave');
-    // Click Save immediately without calling blur()
     await page.getByRole('button', { name: /保存修改/ }).click();
     await page.waitForTimeout(300);
 
@@ -431,7 +416,6 @@ async function main() {
     );
     console.log('  [PASS] Direct rename + immediate Save click persisted in-place chronological order');
 
-    // 9. Bulk Edit -> Manual Sync ("联动已译章节") works directly from Bulk Edit mode
     await page.getByRole('button', { name: '切换纯文本' }).click();
     const bulkAreaSync = page.locator('textarea').last();
     const bulkForSync = await bulkAreaSync.inputValue();
@@ -472,7 +456,6 @@ async function main() {
         try {
           execSync(`taskkill /pid ${viteProc.pid} /T /F`, { stdio: 'ignore' });
         } catch {
-          // ignore
         }
       } else {
         viteProc.kill('SIGTERM');

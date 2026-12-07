@@ -14,10 +14,6 @@ import { AiService } from '../services/geminiService.ts';
 import { PersistenceService } from '../services/persistenceService.ts';
 import { AppConfig } from '../types.ts';
 
-/**
- * Minimal in-memory IndexedDB shim whose `openCursor()` strictly iterates keys
- * in ascending UTF-16 lexicographical order (identical to real browser IndexedDB).
- */
 function createLexicographicalIdbMock() {
   const stores = new Map<string, Map<string, any>>();
 
@@ -46,7 +42,6 @@ function createLexicographicalIdbMock() {
         return req;
       },
       openCursor() {
-        // Real IndexedDB ALWAYS iterates string keys in ascending UTF-16 code unit order
         const sortedKeys = Array.from(data.keys()).sort();
         let idx = 0;
         const req: any = { result: null, onsuccess: null, onerror: null };
@@ -91,7 +86,6 @@ function createLexicographicalIdbMock() {
         onerror: null,
         objectStore: (name: string) => makeStore(name),
       };
-      // Complete after microtasks queued by cursor/put operations settle
       setTimeout(() => tx.oncomplete?.(), 5);
       return tx;
     },
@@ -103,7 +97,6 @@ function createLexicographicalIdbMock() {
 async function runTests() {
   console.log('--- Running Chronological Glossary Ordering & Prefix Caching Tests ---');
 
-  // 1. parseGlossaryEntries & glossaryEntriesToOutputStr preserve order including numeric keys
   {
     const raw = [
       'Zebra=斑马',
@@ -133,12 +126,10 @@ async function runTests() {
       ].join('\n')
     );
 
-    // Empty-value `Key=` lines whose key contains `:` must NOT fall through into bogus `Key: Value` splits
     assert.deepEqual(
       parseGlossaryEntries('Chapter 1: Dawn=\n2001: A Space Odyssey=\nSOURCE: EmptyTarget | TARGET:   '),
       []
     );
-    // Full-width `＝` and inline `<glossary>...</glossary>` wrappers parse cleanly in chronological order
     assert.deepEqual(
       parseGlossaryEntries('<glossary>Zebra＝斑马\n1984＝一九八四</glossary>'),
       [
@@ -149,7 +140,6 @@ async function runTests() {
     console.log('  [PASS] parseGlossaryEntries preserves exact insertion order, handles full-width ＝, & rejects empty colon-key lines');
   }
 
-  // 2. mergeGlossaryEntries & mergeGlossaryStrings are strictly append-only (Prefix Caching invariant)
   {
     const base = 'Zebra=斑马\nKahneman=卡尼曼';
     const delta = '1984=一九八四\nkahneman=卡内曼\nAlpha=阿尔法\nＡＬＰＨＡ=重复全角\n0=零号';
@@ -171,7 +161,6 @@ async function runTests() {
     console.log('  [PASS] mergeGlossaryStrings is strictly append-only even with numeric & duplicate keys');
   }
 
-  // 3. filterGlossaryDeltaByPosterior & mergeChunkGlossaries preserve order with numeric keys
   {
     const filtered = filterGlossaryDeltaByPosterior(
       'Zebra=斑马\n1984=一九八四\nAlpha=阿尔法',
@@ -191,7 +180,6 @@ async function runTests() {
     console.log('  [PASS] filterGlossaryDeltaByPosterior & mergeChunkGlossaries preserve exact order');
   }
 
-  // 4. reconcileOptimizedGlossary deterministically enforces original chronological order
   {
     const original: GlossaryEntry[] = [
       { key: 'Zebra', value: '斑马' },
@@ -203,7 +191,6 @@ async function runTests() {
       { key: 'ＡＩ', value: '人工知能' }, // later full-width duplicate
     ];
 
-    // Simulate an LLM that alphabetizes, picks full-width dup, strips gender tag, and adds commentary
     const scrambledLlmOutput = [
       'Note: Here is the cleaned glossary',
       '1984=一九八四',
@@ -223,11 +210,9 @@ async function runTests() {
       { key: 'Alpha', value: '阿尔法' },
     ]);
 
-    // All-commentary / error response yields empty list so caller safety guard preserves glossary
     const badLlmOutput = 'Sorry: I cannot process this request right now.';
     assert.deepEqual(reconcileOptimizedGlossary(original, badLlmOutput), []);
 
-    // Tolerate Markdown bullets, numbered lists, bold/backticks, full-width ＝/：, arrows, <think>, code fences, & <glossary> tags
     const decoratedLlmOutput = [
       '<think>Let me sort and bullet these</think>',
       '```text',
@@ -247,7 +232,6 @@ async function runTests() {
       { key: 'Alpha', value: '阿尔法' },
     ]);
 
-    // Legitimate numbered key in originalEntries matches exact key before decoration stripping
     const numberedOriginal: GlossaryEntry[] = [
       { key: '1. First Law', value: '第一定律' },
       { key: 'Zebra', value: '斑马' },
@@ -262,9 +246,7 @@ async function runTests() {
     console.log('  [PASS] reconcileOptimizedGlossary restores chronological order, handles LLM formatting quirks, & strips noise');
   }
 
-  // 5. recoverGlossaryOrderFromChapters migrates legacy alphabetical IndexedDB glossaries
   {
-    // Legacy IndexedDB openCursor() yielded keys alphabetically
     const legacyAlphabetical: GlossaryEntry[] = [
       { key: '1984', value: '一九八四' },
       { key: 'Alpha', value: '阿尔法' },
@@ -273,7 +255,6 @@ async function runTests() {
       { key: 'Zebra', value: '斑马' },
     ];
 
-    // Unsorted chapter array with explicit index field
     const chapters = [
       {
         index: 2,
@@ -287,7 +268,6 @@ async function runTests() {
       },
       {
         index: 1,
-        // Simulate older chapter without chunkGlossaries (only cumulative glossary)
         glossary: 'Zebra=斑马\n1984=一九八四\nAlpha=阿尔法',
       },
     ];
@@ -300,7 +280,6 @@ async function runTests() {
     console.log('  [PASS] recoverGlossaryOrderFromChapters restores chronological order for legacy sessions');
   }
 
-  // 6. AiService.translateContent maintains byte-for-byte Prefix Cache stability across chunks
   {
     const origFetch = globalThis.fetch;
     const capturedSystemPrompts: string[] = [];
@@ -388,7 +367,6 @@ async function runTests() {
     }
   }
 
-  // 7. AiService.optimizeGlossary & optimizeIncrementalGlossary enforce order even when LLM scrambles
   {
     const origFetch = globalThis.fetch;
     const seenSysPrompts: string[] = [];
@@ -397,7 +375,6 @@ async function runTests() {
       const body = JSON.parse(String(init?.body || '{}'));
       const sysMsg = body.messages?.find((m: any) => m.role === 'system')?.content || '';
       seenSysPrompts.push(sysMsg);
-      // Intentionally return alphabetically sorted + tag-stripped + commentary-polluted output
       const llmReply = [
         'Explanation: cleaned list below',
         '1984=一九八四',
@@ -452,13 +429,11 @@ async function runTests() {
       assert.ok(seenSysPrompts[0].includes('严格保持原序'), 'Full optimizer prompt must instruct order preservation');
       assert.ok(seenSysPrompts[1].includes('严格保持原序'), 'Incremental optimizer prompt must instruct order preservation');
 
-      // Empty input must short-circuit with 0 API calls
       const callsBeforeEmpty = seenSysPrompts.length;
       assert.equal(await ai.optimizeGlossary('   \n  '), '');
       assert.equal(await ai.optimizeIncrementalGlossary(''), '');
       assert.equal(seenSysPrompts.length, callsBeforeEmpty, 'Empty optimizer input must not invoke LLM');
 
-      // XML-wrapped optimizer response (<translation>...<glossary>...) extracts <glossary> and preserves chronological order
       (globalThis as any).fetch = async () => ({
         ok: true,
         status: 200,
@@ -483,20 +458,17 @@ async function runTests() {
     }
   }
 
-  // 8. PersistenceService preserves chronological order despite IndexedDB lexicographical cursor
   {
     const { db, stores } = createLexicographicalIdbMock();
     const persistence = new PersistenceService();
     (persistence as any).db = db;
 
-    // Batch 1: reverse-alphabetical + numeric
     const added1 = await persistence.saveGlossaryTerms([
       { key: 'Zebra', value: '斑马' },
       { key: '1984', value: '一九八四' },
     ]);
     assert.equal(added1, 2);
 
-    // Batch 2: alphabetically earlier keys + case duplicate + whitespace-only key
     const added2 = await persistence.saveGlossaryTerms([
       { key: '   ', value: '空键忽略' },
       { key: ' Alpha ', value: '阿尔法' },
@@ -514,7 +486,6 @@ async function runTests() {
       { key: '007', value: '邦德' },
     ]);
 
-    // Replace after smart cleanup / rename preserves exact new order
     await persistence.replaceGlossary([
       { key: 'Zebra', value: '斑马' },
       { key: 'Renamed_AAA', value: '一九八四' },
@@ -526,7 +497,6 @@ async function runTests() {
       ['Zebra', 'Renamed_AAA', '007']
     );
 
-    // Seed legacy plain-string records directly in IDB store (no `order` field)
     const glossaryStore = stores.get('glossary')!;
     glossaryStore.clear();
     glossaryStore.set('Zebra', '斑马');
@@ -535,13 +505,11 @@ async function runTests() {
 
     const legacyMeta = await persistence.loadGlossaryEntriesWithMeta();
     assert.equal(legacyMeta.isLegacyUnordered, true);
-    // Lexicographical cursor yields 1984, Alpha, Zebra
     assert.deepEqual(
       legacyMeta.entries.map((e) => e.key),
       ['1984', 'Alpha', 'Zebra']
     );
 
-    // Appending a new term before migration places it AFTER legacy records
     await persistence.saveGlossaryTerms([{ key: '000_New', value: '新词' }]);
     const mixedMeta = await persistence.loadGlossaryEntriesWithMeta();
     assert.equal(mixedMeta.isLegacyUnordered, true);
@@ -550,7 +518,6 @@ async function runTests() {
       ['1984', 'Alpha', 'Zebra', '000_New']
     );
 
-    // After recovering order and replacing, isLegacyUnordered becomes false
     const migrated = recoverGlossaryOrderFromChapters(mixedMeta.entries, [
       { index: 0, chunkGlossaries: ['Zebra=斑马\n1984=一九八四'] },
       { index: 1, chunkGlossaries: ['Alpha=阿尔法'] },
@@ -563,6 +530,106 @@ async function runTests() {
       ['Zebra', '1984', 'Alpha', '000_New']
     );
     console.log('  [PASS] PersistenceService preserves chronological order & migrates legacy v3 stores');
+  }
+
+  {
+    const baseCfg: AppConfig = {
+      apiKey: 'test-key',
+      baseUrl: 'https://mock.example.com/v1',
+      modelName: 'gpt-4o-mini',
+      sourceLanguage: 'English',
+      additionalContext: '',
+      enableProofreading: false,
+      useRecommendedPrompts: false,
+      smartSkip: true,
+      enableGlossary: true,
+    };
+    const ai = new AiService(baseCfg);
+    const parse = (raw: string): { translation: string; glossary?: string } =>
+      (ai as any).parseResponse(raw);
+
+    const case1 = parse(
+      '[B1] “可真正能从中受益的人，却没有得到他们应得的东西。”\n\n<glossary> Regina Barzilay=雷吉娜·巴尔齐莱(女) </glossary>'
+    );
+    assert.ok(!case1.translation.includes('<glossary>'));
+    assert.ok(!case1.translation.includes('</glossary>'));
+    assert.equal(case1.translation, '[B1] “可真正能从中受益的人，却没有得到他们应得的东西。”');
+    assert.equal(case1.glossary, 'Regina Barzilay=雷吉娜·巴尔齐莱(女)');
+
+    const case2 = parse(
+      '<translation>[B1] 第一段译文。\n<glossary>Alan=艾伦(男)</glossary></translation>'
+    );
+    assert.equal(case2.translation, '[B1] 第一段译文。');
+    assert.equal(case2.glossary, 'Alan=艾伦(男)');
+
+    const case3 = parse(
+      '[B1] 第一段译文。</translation>\n<glossary>Foo=福</glossary>'
+    );
+    assert.equal(case3.translation, '[B1] 第一段译文。');
+    assert.equal(case3.glossary, 'Foo=福');
+
+    const case4a = parse('[B1] 无外标签截断。\n<glossary>\nFoo=福');
+    assert.equal(case4a.translation, '[B1] 无外标签截断。');
+    assert.equal(case4a.glossary, 'Foo=福');
+
+    const case4b = parse('<translation>[B1] 有标签截断。\n</translation>\n<glossary>\nFoo=福');
+    assert.equal(case4b.translation, '[B1] 有标签截断。');
+    assert.equal(case4b.glossary, 'Foo=福');
+
+    const case5a = parse('[B1] 空术语标签。\n<glossary></glossary>');
+    assert.equal(case5a.translation, '[B1] 空术语标签。');
+    assert.equal(case5a.glossary, undefined);
+
+    const case5b = parse('[B1] 自闭合术语标签。\n<glossary/>');
+    assert.equal(case5b.translation, '[B1] 自闭合术语标签。');
+    assert.equal(case5b.glossary, undefined);
+
+    const case6 = parse(
+      '```markdown\n[B1] 围栏内正文。\n\n<glossary>Bar=巴尔</glossary>\n```'
+    );
+    assert.equal(case6.translation, '[B1] 围栏内正文。');
+    assert.equal(case6.glossary, 'Bar=巴尔');
+
+    const origFetch = globalThis.fetch;
+    try {
+      (globalThis as any).fetch = async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () =>
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '[B1] “可真正能从中受益的人，却没有得到他们应得的东西。”\n\n<glossary> Regina Barzilay=雷吉娜·巴尔齐莱(女) </glossary>',
+                },
+              },
+            ],
+          }),
+      });
+
+      const res = await ai.translateContent(
+        'But the people who could actually benefit from it were not getting what they deserved, thought Regina Barzilay.',
+        'Chinese',
+        'Translate cleanly.',
+        undefined,
+        [],
+        [],
+        '',
+        'Later chapter mentions Regina Barzilay again.'
+      );
+      assert.ok(!res.content.includes('<glossary>'));
+      assert.ok(!res.content.includes('</glossary>'));
+      assert.equal(res.glossary, 'Regina Barzilay=雷吉娜·巴尔齐莱(女)');
+      assert.deepEqual(
+        res.glossaryEntries.map((e) => `${e.key}=${e.value}`),
+        ['Regina Barzilay=雷吉娜·巴尔齐莱(女)']
+      );
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    console.log('  [PASS] parseResponse & translateContent strip/extract <glossary> even without <translation> wrapper');
   }
 
   console.log('\n[PASS] ALL_GLOSSARY_ORDER_TESTS_SUCCESSFUL\n');

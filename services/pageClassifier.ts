@@ -36,10 +36,6 @@ const INDEX_OR_LONGDESC_FILE = /^(index|longdesc)\.(xhtml|html|htm|xml)$/i;
 const AMBIGUOUS_TRANSITION_KEYWORDS = /\b(dedication|epigraph|foreword|preface|acknowledgm?ents?|praise\s+for|acclaim\s+for|also\s+by|about\s+the\s+author|appendix|glossary|bibliography|references|works\s+cited|editor'?s?\s+note|introduction|afterword|prologue|epilogue)\b/i;
 
 export class PageClassifier {
-  /**
-   * Stage 1: Zero-latency local rule pre-classifier.
-   * Executes synchronously on unpacked chapters using DOM & keyword features.
-   */
   public classifyChaptersLocal(
     chapters: Chapter[],
     footnoteSourceFiles?: Set<string>
@@ -62,9 +58,10 @@ export class PageClassifier {
 
   public classifyChapterLocal(
     chapter: Chapter,
-    isKnownFootnoteSource: boolean = false
+    isKnownFootnoteSource: boolean = false,
+    preParsedDoc?: Document
   ): Chapter {
-    const doc = parseHtmlDocument(chapter.content || '');
+    const doc = preParsedDoc ?? parseHtmlDocument(chapter.content || '');
     const body = doc.body;
     const rawText = (getCleanElementText(body) || chapter.markdown || '')
       .replace(/\s+/g, ' ')
@@ -73,8 +70,6 @@ export class PageClassifier {
     const lowerTitle = (chapter.title || '').trim().toLowerCase();
     const baseFileName = (chapter.fileName.split('/').pop() || '').toLowerCase();
 
-    // 1. Standalone Footnote Source Page (Highest priority protection)
-    // Only mark as 0-Offset drained footnote source if confirmed by FootnoteResolver
     if (isKnownFootnoteSource) {
       const classification: PageClassification = {
         category: 'footnote_source',
@@ -87,7 +82,6 @@ export class PageClassifier {
       return this.applyClassificationToChapter(chapter, classification);
     }
 
-    // 2. Media-Only Page (Cover / Full-page Illustrations / Full-page Diagrams with Description link)
     const hasMedia = Boolean(
       body?.querySelector('img, svg, image, picture, canvas, video')
     );
@@ -103,7 +97,6 @@ export class PageClassifier {
       return this.applyClassificationToChapter(chapter, classification);
     }
 
-    // 3. Table of Contents Page (TOC)
     if (this.isDomTocPage(body, lowerTitle, baseFileName, rawText)) {
       const classification: PageClassification = {
         category: 'toc',
@@ -115,7 +108,6 @@ export class PageClassifier {
       return this.applyClassificationToChapter(chapter, classification);
     }
 
-    // 4. Copyright / CIP / Publisher Newsletter Promo Page
     if (
       (COPYRIGHT_KEYWORDS.test(rawText) && wordCount < 600) ||
       COPYRIGHT_TITLE_OR_FILE.test(lowerTitle) ||
@@ -133,7 +125,6 @@ export class PageClassifier {
       return this.applyClassificationToChapter(chapter, classification);
     }
 
-    // 4b. Alphabetical Index or Accessibility Image Descriptions (back_matter reference)
     if (
       INDEX_OR_LONGDESC_FILE.test(baseFileName) ||
       Boolean(body?.querySelector('[role="doc-index"], [epub\\:type="index"]'))
@@ -148,7 +139,6 @@ export class PageClassifier {
       return this.applyClassificationToChapter(chapter, classification);
     }
 
-    // 5. Ambiguous Transition Page (Dedication, Blurb, Foreword, Preface, Acknowledgments, Appendix, etc.)
     const headingText = Array.from(body?.querySelectorAll('h1, h2, h3') || [])
       .map((h) => getCleanElementText(h))
       .join(' ');
@@ -172,7 +162,6 @@ export class PageClassifier {
       return this.applyClassificationToChapter(chapter, classification);
     }
 
-    // 6. Standard Content Page
     const classification: PageClassification = {
       category: 'content',
       disposition: 'translate',
@@ -183,11 +172,6 @@ export class PageClassifier {
     return this.applyClassificationToChapter(chapter, classification);
   }
 
-  /**
-   * Stage 2: Lightweight AI Progressive Async Classifier.
-   * Sends only `{ title, wordCount, snippet: text.slice(0, 200) }` for ambiguous transition pages.
-   * Respects user overrides and system-protected footnote pages.
-   */
   public async classifyAmbiguousPagesAi(
     chapters: Chapter[],
     aiClassifier: LightweightAiClassifier,
@@ -239,7 +223,6 @@ export class PageClassifier {
             onChapterUpdated(updatedChapters[idx], idx);
           }
         } catch {
-          // Keep Stage 1 fallback recommendation on AI error
         }
       }
     };
@@ -248,9 +231,6 @@ export class PageClassifier {
     return updatedChapters;
   }
 
-  /**
-   * Builds the minimal Stage 2 AI payload: `{ title, wordCount, snippet: text.slice(0, 200) }`.
-   */
   public buildLightweightPayload(chapter: Chapter): LightweightPagePayload {
     const doc = parseHtmlDocument(chapter.content || '');
     const rawText = (getCleanElementText(doc.body) || chapter.markdown || '')
@@ -263,11 +243,6 @@ export class PageClassifier {
     };
   }
 
-  /**
-   * Lifecycle Binding Rule:
-   * A footnote's translation status strictly follows the body chapter into which
-   * it was internalized, completely decoupled from the standalone footnote source file's state.
-   */
   public shouldTranslateChapterFootnotes(
     hostChapter: Chapter,
     smartSkip: boolean = true

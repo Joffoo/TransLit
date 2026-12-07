@@ -134,9 +134,6 @@ const INLINE_WRAPPER_TAGS = new Set([
   'U'
 ]);
 
-/**
- * Converts a CSS length or font-size keyword into an approximate em multiplier.
- */
 export function parseCssLengthToEm(raw: string | undefined | null): number | undefined {
   if (!raw) return undefined;
   const val = raw.trim().toLowerCase().replace(/!important$/i, '').trim();
@@ -178,7 +175,6 @@ export function parseCssLengthToEm(raw: string | undefined | null): number | und
     case 'ex':
       return num * 0.5;
     case '':
-      // Unitless font-size or numeric indent 0
       return num === 0 ? 0 : undefined;
     default:
       return undefined;
@@ -346,13 +342,20 @@ function parseCssDeclarations(declText: string): Partial<ElementVisualStyle> {
   return result;
 }
 
-/**
- * Parses EPUB stylesheet strings to extract per-class typographic profiles
- * (font sizes, weights, italics, alignments, indents, margins).
- */
+const CSS_PROFILE_CACHE_LIMIT = 16;
+const cssProfileCache = new Map<string, Map<string, CssClassProfile>>();
+
 export function parseEpubCssProfiles(cssTexts: string[]): Map<string, CssClassProfile> {
+  if (!cssTexts || cssTexts.length === 0) return new Map<string, CssClassProfile>();
+  const cacheKey = cssTexts.join('\u0001');
+  const cached = cssProfileCache.get(cacheKey);
+  if (cached) {
+    cssProfileCache.delete(cacheKey);
+    cssProfileCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const profiles = new Map<string, CssClassProfile>();
-  if (!cssTexts || cssTexts.length === 0) return profiles;
 
   const mergeProfile = (
     className: string,
@@ -390,9 +393,7 @@ export function parseEpubCssProfiles(cssTexts: string[]): Map<string, CssClassPr
 
   for (const rawCss of cssTexts) {
     if (!rawCss) continue;
-    // Strip CSS comments
     const cleanCss = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
-    // Extract flat selector { declarations } blocks, unwrapping @media blocks if needed
     const strippedAtBlocks = cleanCss
       .replace(/@(?:font-face|page|keyframes|webkit-keyframes)\s*[^{]*\{[\s\S]*?\}/gi, '')
       .replace(/@(?:charset|import|namespace)\s+[^;]+;/gi, '');
@@ -411,11 +412,9 @@ export function parseEpubCssProfiles(cssTexts: string[]): Map<string, CssClassPr
       for (const rawSel of selectors) {
         const sel = rawSel.trim();
         if (!sel) continue;
-        // Skip pseudo-elements/stateful rules like .dropcap::first-letter or a:hover
         if (/(?:::?first-letter|::?first-line|::?before|::?after|:hover|:active|:visited)\b/i.test(sel)) {
           continue;
         }
-        // Only apply rules to classes present in the rightmost compound selector
         const compoundParts = sel.split(/[\s>+~]+/).filter(Boolean);
         if (compoundParts.length === 0) continue;
         const targetCompound = compoundParts[compoundParts.length - 1];
@@ -433,13 +432,16 @@ export function parseEpubCssProfiles(cssTexts: string[]): Map<string, CssClassPr
     }
   }
 
+  if (cssProfileCache.size >= CSS_PROFILE_CACHE_LIMIT) {
+    const oldestKey = cssProfileCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cssProfileCache.delete(oldestKey);
+    }
+  }
+  cssProfileCache.set(cacheKey, profiles);
   return profiles;
 }
 
-/**
- * Resolves the effective visual styling of an element by inspecting its classes, inline style,
- * HTML alignment attributes, and single-significant-child inline wrapper chain (<span>, <a>, <b>, etc.).
- */
 export function resolveElementVisualStyle(
   el: Element,
   cssProfiles?: Map<string, CssClassProfile>
@@ -510,7 +512,6 @@ export function resolveElementVisualStyle(
 
   applyElementAttrs(el, false);
 
-  // Inspect single-significant-child inline wrapper chain (e.g. <p class="calibre8"><a class="calibre5"><span class="calibre9"><span class="bold">§2</span></span></a></p>)
   let curr: Element = el;
   for (let depth = 0; depth < 4; depth++) {
     const significantNodes = Array.from(curr.childNodes).filter((n) => {
@@ -575,13 +576,13 @@ function escapeXml(unsafe: any): string {
   });
 }
 
-/**
- * Returns an element's visible text with Japanese/CJK `<ruby>` phonetic annotations
- * (`<rt>`, `<rp>`, `<rtc>`) excluded. Fast-paths to `el.textContent` when no ruby nodes exist.
- */
 export function getCleanElementText(el: Element | null | undefined): string {
   if (!el) return '';
-  if (!el.querySelector('rt, rp, rtc')) {
+  if (
+    el.getElementsByTagName('rt').length === 0 &&
+    el.getElementsByTagName('rp').length === 0 &&
+    el.getElementsByTagName('rtc').length === 0
+  ) {
     return el.textContent || '';
   }
   const clone = el.cloneNode(true) as Element;
@@ -764,7 +765,6 @@ function detectHeadingWithLayer(
     return { level: 1, layer: 'native', isHeadingLikeAnchor: true };
   }
 
-  // Layer 1.5: Whole-book AI / semantic style mapping
   const mappedStyle = resolveElementBookStyleMapping(el, bookStyleRoles);
   if (mappedStyle && mappedStyle.role !== 'ignore') {
     if (
@@ -788,7 +788,6 @@ function detectHeadingWithLayer(
     return { level: 0, layer: 'ai-style', isHeadingLikeAnchor: false };
   }
 
-  // Layer 2: Explicit semantic heading class names
   if (
     /\b(part-title[a-z0-9]*|fm-title[a-z0-9]*|bm-title[a-z0-9]*|book-title|halftitle|half-title|chap-title[a-z0-9]*|chapter-title[a-z0-9]*|chapter-head|chapter-number|top-int\b|top\b|title1\b|h1\b)/i.test(
       cls
@@ -807,7 +806,6 @@ function detectHeadingWithLayer(
     return { level: 3, layer: 'semantic-class', isHeadingLikeAnchor: true };
   }
 
-  // Layer 3: Multi-dimensional weighted visual feature scoring for pseudo-headings
   if (tag !== 'P' && tag !== 'DIV') {
     return { level: 0, layer: 'none', isHeadingLikeAnchor: false };
   }
@@ -822,7 +820,6 @@ function detectHeadingWithLayer(
   if (rawText.length === 0 || rawText.length > 120) {
     return { level: 0, layer: 'none', isHeadingLikeAnchor: false };
   }
-  // Hard negative text guards: salutations, dialogue quotes, dash attributions, multi-sentence prose
   if (/[,;，；:：—\-]$/.test(rawText)) {
     return { level: 0, layer: 'none', isHeadingLikeAnchor: false };
   }
@@ -845,7 +842,6 @@ function detectHeadingWithLayer(
   if (style.displayNone) {
     return { level: 0, layer: 'none', isHeadingLikeAnchor: false };
   }
-  // Negative text-indent indicates hanging-indent bib/toc/list; > 0.5em indicates standard indented body paragraph
   if (style.textIndentEm !== undefined && (style.textIndentEm < 0 || style.textIndentEm > 0.5)) {
     return { level: 0, layer: 'none', isHeadingLikeAnchor: false };
   }
@@ -1008,11 +1004,6 @@ function quoteVisualSignaturesMatch(
   );
 }
 
-/**
- * Resolves heading levels for a sequence of leaf elements while applying batch-level
- * consecutive short-line veto on Layer 3 visual-heuristic runs (preserving native h1-h6,
- * semantic heading classes, AI style mappings, and genuine structural double-line titles).
- */
 export function resolveLeafHeadingAnalysis(
   leafElements: Element[],
   cssProfiles?: Map<string, CssClassProfile>,
@@ -1035,7 +1026,6 @@ export function resolveLeafHeadingAnalysis(
     );
   });
 
-  // Precompute DOM order indices & separator positions to detect intervening img/hr/figure/table between leaf siblings
   const separatorOrders: number[] = [];
   const leafStartOrder = new Map<Element, number>();
   const leafEndOrder = new Map<Element, number>();
@@ -1082,7 +1072,6 @@ export function resolveLeafHeadingAnalysis(
     return false;
   };
 
-  // 1. Group explicit AI-mapped `quote` runs (outside <blockquote>) so adjacent quote paragraphs render seamlessly
   let i = 0;
   while (i < leafElements.length) {
     const mapped = resolveElementBookStyleMapping(leafElements[i], bookStyleRoles);
@@ -1116,7 +1105,6 @@ export function resolveLeafHeadingAnalysis(
     }
   }
 
-  // 2. Consecutive short-line veto for Layer 3 visual-heuristic runs
   i = 0;
   while (i < leafElements.length) {
     const det = detections[i];
@@ -1185,13 +1173,6 @@ export function resolveLeafHeadingAnalysis(
   return { headingLevels, isHeadingLikeMap, vetoedQuoteRuns, vetoedQuotePos };
 }
 
-/**
- * Applies Heti (赫蹏) / W3C CLREQ micro-typography rules to plain text segments while
- * leaving HTML tags, entities, URLs, preview note badges, and footnote slots untouched:
- * 1. Normalizes `--` -> `——` and `...` -> `……` adjacent to CJK characters/punctuation.
- * 2. Strips redundant horizontal whitespace next to full-width CJK punctuation.
- * 3. Inserts a single space between CJK ideographs and Latin letters / Arabic numerals (idempotent).
- */
 export function applyHetiTextTypography(htmlOrText: string): string {
   if (!htmlOrText) return htmlOrText;
 
@@ -1203,14 +1184,12 @@ export function applyHetiTextTypography(htmlOrText: string): string {
     let seg = parts[i];
     if (!seg) continue;
 
-    // 1. Convert ASCII -- / ... adjacent to CJK characters or CJK punctuation
     seg = seg
       .replace(/([\u4e00-\u9fa5\u3001-\u303f\uff01-\uffef])--+/g, '$1——')
       .replace(/--+([\u4e00-\u9fa5\u3001-\u303f\uff01-\uffef])/g, '——$1')
       .replace(/([\u4e00-\u9fa5\u3001-\u303f\uff01-\uffef])\.{3,}/g, '$1……')
       .replace(/\.{3,}([\u4e00-\u9fa5\u3001-\u303f\uff01-\uffef])/g, '……$1');
 
-    // 2. Clean redundant horizontal spaces around full-width CJK punctuation (preserving newlines)
     seg = seg
       .replace(/[ \t]+([，。！？；：、（）《》〈〉「」『』【】〔〕……])/g, '$1')
       .replace(/([，。！？；：、（）《》〈〉「」『』【】〔〕……])[ \t]+/g, '$1')
@@ -1219,8 +1198,6 @@ export function applyHetiTextTypography(htmlOrText: string): string {
       .replace(/([“‘])[ \t]+(?=[\u4e00-\u9fa5])/g, '$1')
       .replace(/([\u4e00-\u9fa5])[ \t]+([”’])/g, '$1$2');
 
-    // 3. Pangu spacing between CJK characters and Latin letters / Arabic numerals
-    // (Idempotent: only matches zero-distance CJK<->alphanumeric boundaries)
     seg = seg
       .replace(/([\u4e00-\u9fa5])([A-Za-z0-9])/g, '$1 $2')
       .replace(/([A-Za-z0-9][%‰℃°]?)([\u4e00-\u9fa5])/g, '$1 $2');
@@ -1231,10 +1208,6 @@ export function applyHetiTextTypography(htmlOrText: string): string {
   return parts.join('');
 }
 
-/**
- * Restores ATX Markdown heading prefixes (`# `, `## `, etc.) from aligned source Markdown blocks
- * onto translated Markdown blocks where the LLM omitted heading markers per prompt rules.
- */
 export function restoreHeadingPrefixesFromSource(
   sourceMarkdown: string,
   targetMarkdown: string
@@ -1265,7 +1238,6 @@ export function restoreHeadingPrefixesFromSource(
     return restored.join('\n\n');
   }
 
-  // Fallback when block counts differ: safely restore leading heading block 0 if unambiguously a short title
   const firstMatch = srcBlocks[0].match(/^(#{1,6})\s+/);
   if (
     firstMatch &&
@@ -1285,10 +1257,8 @@ export function isImageOrDividerElement(el: Element): boolean {
   const tag = (el.tagName || '').toUpperCase();
   if (tag === 'HR' || tag === 'IMG' || tag === 'SVG' || tag === 'FIGURE') return true;
 
-  // Check if el contains an <img> or <svg> or <image> or <hr>
   const hasVisual = el.querySelector('img, svg, image, hr') !== null;
   if (hasVisual) {
-    // Check if there is actual non-anchor, non-footnote text
     const clone = el.cloneNode(true) as Element;
     clone.querySelectorAll('img, svg, image, hr').forEach((n) => n.remove());
     Array.from(clone.childNodes).forEach((n) => {
@@ -1302,7 +1272,6 @@ export function isImageOrDividerElement(el: Element): boolean {
     }
   }
 
-  // Pure divider/line classes without translatable text
   const cls = (el.getAttribute('class') || '').toLowerCase();
   if (/\b(line|divider|separator|rule|ornament|asterisk)\b/.test(cls)) {
     const rawText = (el.textContent || '').replace(/[\s\u00a0]+/g, '').trim();
@@ -1314,10 +1283,6 @@ export function isImageOrDividerElement(el: Element): boolean {
   return false;
 }
 
-/**
- * Computes structural DOM tree differences between original XHTML and mutated XHTML,
- * ignoring text content differences, footnote popup `<aside>` additions, and noteref anchor internals.
- */
 export function computeStructuralTreeDiff(
   originalXhtml: string,
   mutatedXhtml: string
@@ -1361,7 +1326,6 @@ export function computeStructuralTreeDiff(
       diffs.push(`${path}<${tagA}>: id mismatch "${idA}" vs "${idB}"`);
     }
 
-    // Do not recurse inside noteref anchors (since noteref may wrap <sup>[1]</sup> or <img class="qqreader-footnote"/>)
     if (isNoterefAnchor(a) || isNoterefAnchor(b)) {
       return;
     }
@@ -1369,8 +1333,6 @@ export function computeStructuralTreeDiff(
     const childrenA = getFilteredElementChildren(a);
     const childrenB = getFilteredElementChildren(b);
 
-    // For translatable leaf blocks, we have already verified tag, class, and id on the block container.
-    // Text formatting internals (e.g. <i>, <b>, <span>) vary with target translation and are not structural skeleton diffs.
     const isLeafA = LEAF_CANDIDATE_TAGS.has(tagA) && !blockDescA.has(a);
     const isLeafB = LEAF_CANDIDATE_TAGS.has(tagB) && !blockDescB.has(b);
     if (isLeafA && isLeafB) {
@@ -1549,7 +1511,6 @@ function sanitizeInlineXhtmlCore(text: string, options: InlineXhtmlSanitizeOptio
             }
           }
           if (/\/\s*$/.test(attrs)) {
-            // Drop self-closing non-void inline tags like `<span />`
             tokens.push({
               kind: 'tag',
               raw: rawTag,
@@ -1630,12 +1591,6 @@ function stripRubyMarkup(html: string): string {
     .replace(/<\/?\s*(?:ruby|rb|rt|rp|rtc)\b[^>]*>/gi, '');
 }
 
-/**
- * Sanitizes footnote prose so it is strictly well-formed XHTML inside `<aside>` elements:
- * - Escapes bare `&` characters not part of valid XML entities.
- * - Preserves balanced, attribute-free inline formatting tags (`i`, `em`, `b`, `strong`, `sup`, `sub`, `u`, `small`, `code`) and `<br/>`.
- * - Escapes unclosed, mismatched, or arbitrary angle-bracket text (e.g. `<internal>`, `x < y`).
- */
 export function sanitizeFootnoteTextForXhtml(text: string): string {
   return sanitizeInlineXhtmlCore(stripRubyMarkup(text), {
     allowedTags: FOOTNOTE_INLINE_TAG_SET,
@@ -1644,15 +1599,6 @@ export function sanitizeFootnoteTextForXhtml(text: string): string {
   });
 }
 
-/**
- * Sanitizes inline markup inside translated leaf blocks so arbitrary LLM output is guaranteed
- * to be well-formed XHTML:
- * - Strips any leaked `<ruby>` / `<rt>` / `<rp>` / `<rtc>` furigana tags while keeping base text.
- * - Rescues unclosed opening tags missing `>` before text + closing tag (e.g. `<span class="“stickupcap”" 站</span>`).
- * - Normalizes curly quotes inside allowed `class` attributes and strips unsafe/unknown attributes.
- * - Preserves balanced inline formatting tags (`i`, `em`, `b`, `strong`, `sup`, `sub`, `u`, `small`, `code`, `span`) and `<br/>`.
- * - Strips unmatched/orphan inline HTML tags while escaping literal angle-bracket prose (`x < y`, `<internal>`).
- */
 export function sanitizeInlineXhtmlForLeaf(html: string): string {
   if (!html) return '';
   const rescued = stripRubyMarkup(html)
@@ -1728,9 +1674,6 @@ function recoverSingleNewlineBoundaries(
   return expanded;
 }
 
-/**
- * Builds a standard EPUB 3 `<aside epub:type="footnote">` block with XML-safe paragraph content.
- */
 export function buildFootnoteAsideHtml(
   id: string,
   displayNum: number,
@@ -1758,11 +1701,6 @@ export function buildFootnoteAsideHtml(
 }
 
 export class DomMutationEngine {
-  /**
-   * Wraps contiguous runs of loose inline text/tags inside mixed-content containers
-   * (e.g. `<li>lead text<p>continuation</p></li>`) into `<p data-translit-mixed-run="true">`
-   * so leaf block extraction never skips leading inline text next to a nested `<p>`.
-   */
   public normalizeMixedContentContainers(root: Element): void {
     const doc = root.ownerDocument;
     if (!doc) return;
@@ -1860,11 +1798,6 @@ export class DomMutationEngine {
     }
   }
 
-  /**
-   * Decomposes blockquotes containing internal <br/> separators into discrete child blocks (<p>).
-   * This ensures that multi-line dialogues, interviews, or discrete thoughts inside <blockquote>
-   * maintain their individual block identities during translation and in-place DOM mutation.
-   */
   public decomposeBlockquotes(root: Element): void {
     const blockquotes =
       (root.tagName || '').toUpperCase() === 'BLOCKQUOTE'
@@ -1874,7 +1807,6 @@ export class DomMutationEngine {
     for (const bq of blockquotes) {
       if (bq !== root && !bq.isConnected) continue;
 
-      // Collapse redundant single-child nested <blockquote> chains (e.g. 8-level Calibre blockquotes)
       while (true) {
         const hasDirectTextNode = Array.from(bq.childNodes).some(
           (n) => n.nodeType === 3 && (n.textContent || '').replace(/[\s\u00a0]+/g, '').length > 0
@@ -1962,7 +1894,6 @@ export class DomMutationEngine {
         }
       }
 
-      // Also check if blockquote directly has <br> children without paragraph wrappers
       const directBrs = Array.from(bq.children).filter((c) => c.tagName.toUpperCase() === 'BR');
       const hasDirectText = Array.from(bq.childNodes).some(
         (n) => n.nodeType === 3 && (n.textContent || '').replace(/[\s\u00a0]+/g, '').length > 0
@@ -2004,11 +1935,6 @@ export class DomMutationEngine {
     }
   }
 
-  /**
-   * Collects all translatable leaf block elements in DOM tree order.
-   * Preserves exact element references so we can either extract their inline HTML
-   * or mutate them in-place without losing any parent containers, tables, or classes.
-   */
   public collectTranslatableLeafElements(
     body: Element,
     cssProfiles?: Map<string, CssClassProfile>
@@ -2057,14 +1983,6 @@ export class DomMutationEngine {
     return results;
   }
 
-  /**
-   * Serializes the inner content of a leaf block element for translation:
-   * - Separates leading empty pagebreak anchors (`<a id="p17" class="calibre4"></a>`) so the LLM never sees or drops them
-   * - Unwraps single outer inline wrapper (`<small class="calibre6">...</small>`) if it wraps the entire leaf block
-   * - Converts `<a epub:type="noteref">` into opaque `__FN_REF_{id}__` slots
-   * - Purifies inline `<span>` elements using CSS profiles & AI style roles so class/dropcap noise never leaks to the LLM
-   * - Keeps clean semantic formatting tags (`<i>`, `<b>`, `<em>`, `<strong>`, `<code>`, etc.) intact
-   */
   public extractLeafBlockContent(
     el: Element,
     bookStyleRoles?: BookStyleRoleMap,
@@ -2079,7 +1997,6 @@ export class DomMutationEngine {
     const clone = el.cloneNode(true) as Element;
     const leadingAnchorHtmls: string[] = [];
 
-    // 1. Extract leading empty pagebreak anchors and leading nbsp/whitespace
     while (clone.firstChild) {
       const first = clone.firstChild;
       if (first.nodeType === 3) {
@@ -2100,14 +2017,11 @@ export class DomMutationEngine {
       }
     }
 
-    // 2. If the remaining content is a single outer wrapper element (<small>, <span>) with no sibling text,
-    // we can unwrap its children during serialization and mutate inside that wrapper on write-back!
     const targetContainer = this.resolveInnerWrapperTarget(clone);
     const inlineImageHtmls: string[] = [];
     const inlineMathHtmls: string[] = [];
 
     if (targetContainer.firstElementChild) {
-      // 3. Replace footnote anchors with __FN_REF_{id}__ text nodes
       const anchors = Array.from(targetContainer.querySelectorAll('a'));
       for (const a of anchors) {
         if (isNoterefAnchor(a)) {
@@ -2125,7 +2039,6 @@ export class DomMutationEngine {
         }
       }
 
-      // 3.5. Replace inline <img> elements with opaque __IMG_{idx}__ slots so LLM never sees or corrupts image URLs/attributes
       for (const img of Array.from(targetContainer.querySelectorAll('img'))) {
         if (img.classList.contains('qqreader-footnote')) continue;
         const imgOuter = (img.cloneNode(true) as Element).outerHTML.replace(
@@ -2137,7 +2050,6 @@ export class DomMutationEngine {
         img.replaceWith(targetContainer.ownerDocument!.createTextNode(`__IMG_${imgIdx}__`));
       }
 
-      // 3.6. Replace inline <math> elements with opaque __MATH_{idx}__ slots so LLM never corrupts or escapes MathML tags
       for (const mathEl of Array.from(targetContainer.querySelectorAll('math'))) {
         if (mathEl.parentElement?.closest('math')) continue;
         const mathOuter = (mathEl.cloneNode(true) as Element).outerHTML;
@@ -2146,7 +2058,6 @@ export class DomMutationEngine {
         mathEl.replaceWith(targetContainer.ownerDocument!.createTextNode(`__MATH_${mathIdx}__`));
       }
 
-      // 4. Strip mid-paragraph invisible pagebreak spans and empty metadata anchors so the LLM never sees or hallucinates on them
       const inlineMetaNodes = Array.from(targetContainer.querySelectorAll('a, span'));
       for (const metaNode of inlineMetaNodes) {
         if (isEmptyPagebreakAnchor(metaNode)) {
@@ -2154,16 +2065,11 @@ export class DomMutationEngine {
         }
       }
 
-      // 4.5. Unwrap remaining non-noteref inline <a> elements (e.g. doc-backlink / internal cross-refs)
-      // so raw `<a class="..." href="..." role="doc-backlink">` never leaks to the LLM;
-      // any non-noteref `<a id="...">` anchors are preserved in-place on write-back.
       for (const anchor of Array.from(targetContainer.querySelectorAll('a')).reverse()) {
         if (!anchor.parentNode || isNoterefAnchor(anchor)) continue;
         anchor.replaceWith(...Array.from(anchor.childNodes));
       }
 
-      // 4.6. Strip Japanese/CJK <ruby> furigana annotations (<rt>, <rp>, <rtc>) and unwrap <ruby>/<rb>
-      // so phonetic readings never leak into translatable LLM payloads or break glossary matching.
       for (const rubyMeta of Array.from(targetContainer.querySelectorAll('rt, rp, rtc'))) {
         rubyMeta.remove();
       }
@@ -2172,9 +2078,6 @@ export class DomMutationEngine {
         rubyWrap.replaceWith(...Array.from(rubyWrap.childNodes));
       }
 
-      // 5. Purify remaining <span> elements (deepest-first) using CSS profiles + AI style roles:
-      // dropcap / ignore / empty / decorative / body / smallcaps spans are unwrapped or removed;
-      // emphasis / strong / code spans are normalized to bare <i> / <b> / <code> tags.
       const doc = targetContainer.ownerDocument!;
       const spans = Array.from(targetContainer.querySelectorAll('span')).reverse();
       for (const span of spans) {
@@ -2333,10 +2236,6 @@ export class DomMutationEngine {
         }
       }
 
-      // 5.5. Universal non-canonical inline tag purification (deepest-first):
-      // Keep only canonical leaf inline tags (i, em, b, strong, sup, sub, u, small, code, br),
-      // convert cite/dfn/var -> <i>, kbd/samp -> <code>, remove empty marker tags (wbr/pagebreak),
-      // and unwrap all remaining phrasing/shell elements so raw HTML never leaks to the LLM.
       for (const node of Array.from(targetContainer.querySelectorAll('*')).reverse()) {
         if (!node.parentNode) continue;
         if (node.getAttribute('data-translit-role') === 'footnote-popup') continue;
@@ -2383,11 +2282,6 @@ export class DomMutationEngine {
     };
   }
 
-  /**
-   * Stamps canonical `data-translit-role` attributes onto recognized DOM elements so
-   * the pure Heti preset stylesheet can style every bookish element uniformly without
-   * altering original `class` attributes or relying on messy publisher/Calibre CSS rules.
-   */
   private stampSemanticRoleClasses(
     root: Element,
     leafElements: Element[],
@@ -2654,11 +2548,6 @@ export class DomMutationEngine {
     }
   }
 
-  /**
-   * If an element's non-whitespace content (after leading empty anchors) consists of a single
-   * inline wrapper like `<small class="calibre6">TEXT</small>`, returns that `<small>` element
-   * so we preserve the `<small class="calibre6">` shell in the DOM!
-   */
   public resolveInnerWrapperTarget(el: Element): Element {
     let curr = el;
     while (true) {
@@ -2688,17 +2577,22 @@ export class DomMutationEngine {
     return curr;
   }
 
-  /**
-   * Extracts all translatable leaf blocks from an XHTML string and returns a paragraph-separated
-   * payload compatible with existing chunkers, AI prompts, and FootnotePool.
-   */
   public extractTranslatablePayload(
     xhtml: string,
-    _internalizedFootnotes: Record<string, FootnoteNode> = {},
+    internalizedFootnotes: Record<string, FootnoteNode> = {},
     cssProfiles?: Map<string, CssClassProfile>,
     bookStyleRoles?: BookStyleRoleMap
   ): DomExtractionResult {
     const doc = parseHtmlDocument(xhtml);
+    return this.extractTranslatablePayloadFromDoc(doc, internalizedFootnotes, cssProfiles, bookStyleRoles);
+  }
+
+  public extractTranslatablePayloadFromDoc(
+    doc: Document,
+    _internalizedFootnotes: Record<string, FootnoteNode> = {},
+    cssProfiles?: Map<string, CssClassProfile>,
+    bookStyleRoles?: BookStyleRoleMap
+  ): DomExtractionResult {
     if (!doc.body) {
       return { blocks: [], payloadText: '' };
     }
@@ -2740,14 +2634,632 @@ export class DomMutationEngine {
     return { blocks, payloadText };
   }
 
-  /**
-   * Mutates the original XHTML DOM in-place using the translated payload text.
-   * - Preserves 100% of original DOM hierarchy, tags, classes, and IDs.
-   * - In monolingual mode (`bilingualMode: 'none'`), replaces text inside each leaf block in-place.
-   * - In bilingual mode (`source_first` / `target_first`), clones each leaf block in-place,
-   *   keeps original classes on both source and target nodes, and appends `.bilingual-source` / `.bilingual-target`.
-   * - Appends standard EPUB 3 `<aside epub:type="footnote">` popups at the end of `<body>`.
-   */
+  public mutateDomForVariants(
+    originalXhtml: string,
+    translatedPayload: string,
+    options: DomMutationOptions,
+    variants: Array<{ bilingualMode: BilingualMode; wereadMode: boolean }>
+  ): Map<string, { html: string; leafCount: number }> {
+    const outMap = new Map<string, { html: string; leafCount: number }>();
+    if (variants.length === 0) return outMap;
+
+    const {
+      internalizedFootnotes = {},
+      translatedFootnotes = {},
+      sourcePayloadWithSlots,
+      imagesRelPath = 'Images/',
+      cssProfiles,
+      bookStyleRoles,
+      applyChineseTypography = true,
+      isStreaming = false
+    } = options;
+
+    const inlineTranslatedNotes: Record<string, string> = { ...translatedFootnotes };
+    let cleanTarget = translatedPayload || '';
+
+    cleanTarget = cleanTarget.replace(
+      /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi,
+      (_, rawId, text) => {
+        const cleanId = String(rawId).trim().replace(/^fn-/, '');
+        inlineTranslatedNotes[cleanId] = String(text).trim();
+        return '';
+      }
+    );
+    cleanTarget = cleanTarget
+      .replace(
+        /(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi,
+        ''
+      )
+      .replace(
+        /(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi,
+        ''
+      )
+      .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '');
+
+    cleanTarget = cleanTarget.replace(
+      /(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g,
+      (_, rawId, defText) => {
+        const cleanId = String(rawId).trim().replace(/^fn-/, '');
+        if (!inlineTranslatedNotes[cleanId]) {
+          inlineTranslatedNotes[cleanId] = String(defText).trim();
+        }
+        return '';
+      }
+    );
+
+    const knownFnIds = Object.keys(internalizedFootnotes);
+    if (knownFnIds.length > 0 && cleanTarget) {
+      const strippedLeaks = stripLeakedFootnoteDefinitions(cleanTarget, knownFnIds);
+      if (strippedLeaks.cleanedText !== cleanTarget) {
+        cleanTarget = strippedLeaks.cleanedText;
+        for (const [fnId, fnText] of Object.entries(strippedLeaks.extractedDefs)) {
+          if (!inlineTranslatedNotes[fnId] && fnText) {
+            inlineTranslatedNotes[fnId] = fnText;
+          }
+        }
+      }
+    }
+
+    const doc = parseHtmlDocument(originalXhtml);
+    if (!doc.body) {
+      for (const v of variants) {
+        outMap.set(`${v.bilingualMode}|${v.wereadMode ? 1 : 0}`, { html: originalXhtml, leafCount: 0 });
+      }
+      return outMap;
+    }
+
+    this.decomposeBlockquotes(doc.body);
+    this.normalizeMixedContentContainers(doc.body);
+
+    for (const existingAside of Array.from(doc.body.children)) {
+      if (isFootnotePopupElement(existingAside)) {
+        existingAside.remove();
+      }
+    }
+
+    const leafElements = this.collectTranslatableLeafElements(doc.body, cssProfiles);
+    if (leafElements.length === 0) {
+      const emptyHtml = doc.body.innerHTML;
+      for (const v of variants) {
+        outMap.set(`${v.bilingualMode}|${v.wereadMode ? 1 : 0}`, { html: emptyHtml, leafCount: 0 });
+      }
+      return outMap;
+    }
+
+    const headingAnalysis = resolveLeafHeadingAnalysis(leafElements, cssProfiles, bookStyleRoles);
+    this.stampSemanticRoleClasses(doc.body, leafElements, cssProfiles, bookStyleRoles, headingAnalysis);
+
+    const extractedSourceBlocks = leafElements.map((el, idx) => {
+      const { slottedText, leadingAnchorHtmls, footnoteIds, inlineImageHtmls, inlineMathHtmls } =
+        this.extractLeafBlockContent(el, bookStyleRoles, cssProfiles);
+      return {
+        index: idx,
+        el,
+        slottedText,
+        leadingAnchorHtmls,
+        footnoteIds,
+        inlineImageHtmls,
+        inlineMathHtmls,
+        isHeadingLike: Boolean(headingAnalysis.isHeadingLikeMap.get(el))
+      };
+    });
+    const nonEmptyLeafCount = extractedSourceBlocks.filter((b) => b.slottedText.length > 0).length;
+
+    const sourceSlottedTexts = extractedSourceBlocks.map((b) => b.slottedText);
+    const effectiveSourceText =
+      sourcePayloadWithSlots || sourceSlottedTexts.join('\n\n');
+
+    const sanitizeBlockStructure = (raw: string) =>
+      raw
+        .replace(/!\[.*?\]\(.*?\)[\s\u00a0]*/g, '')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/(?:\r?\n)[ \t]*(?:>+[ \t]*)+/g, '\n\n')
+        .replace(/\s*>>+\s*/g, '\n\n')
+        .replace(/([。！？!?…\u201d\u300d\u300f])[ \t]*>+[ \t]*/g, '$1\n\n')
+        .replace(/(?<=\s)>+[ \t]+/g, '\n\n')
+        .replace(/^(?:[ \t]*>+[ \t]*)+/gm, '')
+        .replace(/(?:^|[ \t]+)>+(?:[ \t]*>)*[ \t]*$/gm, '');
+
+    cleanTarget = sanitizeBlockStructure(cleanTarget);
+
+    let rawTargetParagraphs = cleanTarget
+      .split(/\r?\n\s*\r?\n/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+
+    const isPartialStream =
+      isStreaming && rawTargetParagraphs.length > 0 && rawTargetParagraphs.length < extractedSourceBlocks.length;
+
+    if (!isPartialStream && effectiveSourceText && cleanTarget) {
+      const repaired = validateAndRepairSlots(effectiveSourceText, cleanTarget);
+      if (repaired.repairedText !== cleanTarget) {
+        cleanTarget = sanitizeBlockStructure(repaired.repairedText);
+        rawTargetParagraphs = cleanTarget
+          .split(/\r?\n\s*\r?\n/)
+          .map((p) => p.trim())
+          .filter((p) => p.length > 0);
+      }
+    }
+
+    if (!isPartialStream && rawTargetParagraphs.length < extractedSourceBlocks.length) {
+      rawTargetParagraphs = recoverSingleNewlineBoundaries(
+        rawTargetParagraphs,
+        extractedSourceBlocks
+      );
+    }
+
+    rawTargetParagraphs = rawTargetParagraphs.map((p) => this.sanitizeTargetHtml(p));
+
+    if (
+      !isPartialStream &&
+      rawTargetParagraphs.length > 1 &&
+      extractedSourceBlocks.length > 0 &&
+      extractedSourceBlocks[0].el.closest('[data-translit-role="title-table"]')?.querySelector('[data-translit-role="title-num"]')
+    ) {
+      const firstTargetClean = rawTargetParagraphs[0].replace(/^#{1,6}\s+/, '').trim();
+      const firstSourceClean = sourceSlottedTexts[0].replace(/^#{1,6}\s+/, '').trim();
+      const isStandaloneChapNum =
+        /^(?:第\s*[零一二三四五六七八九十百千万\d]+\s*[章节部篇]|[Cc]hapter\s+\d+|(?:\d+|[IVXLCDM]+)\.?)$/i;
+      if (isStandaloneChapNum.test(firstTargetClean) && !isStandaloneChapNum.test(firstSourceClean)) {
+        rawTargetParagraphs = rawTargetParagraphs.slice(1);
+      }
+    }
+
+    const alignedTargetTexts = isPartialStream
+      ? [
+          ...rawTargetParagraphs,
+          ...sourceSlottedTexts.slice(rawTargetParagraphs.length)
+        ]
+      : this.alignTargetParagraphsToDomBlocks(
+          sourceSlottedTexts,
+          rawTargetParagraphs,
+          extractedSourceBlocks.map((b) => b.isHeadingLike)
+        );
+
+    const hasBackingFootnote = (id: string): boolean => {
+      const text =
+        inlineTranslatedNotes[id] ||
+        inlineTranslatedNotes[`fn-${id}`] ||
+        internalizedFootnotes[id]?.plainText ||
+        internalizedFootnotes[`fn-${id}`]?.plainText ||
+        '';
+      return text.trim().length > 0;
+    };
+
+    const renderInlineImageSlots = (
+      htmlFragment: string,
+      inlineImageHtmls: string[],
+      inlineMathHtmls?: string[]
+    ): string => {
+      let out = htmlFragment;
+      if (inlineImageHtmls && inlineImageHtmls.length > 0) {
+        out = out.replace(/__IMG_\s*(\d+)\s*__/gi, (full, idxStr) => {
+          const idx = Number(idxStr);
+          return inlineImageHtmls[idx] ?? full;
+        });
+        if (inlineImageHtmls.length === 1 && !/<img\b/i.test(out)) {
+          out = `${inlineImageHtmls[0]}${out}`;
+        }
+      }
+      if (inlineMathHtmls && inlineMathHtmls.length > 0) {
+        out = out.replace(/__MATH_\s*(\d+)\s*__/gi, (full, idxStr) => {
+          const idx = Number(idxStr);
+          return inlineMathHtmls[idx] ?? full;
+        });
+        if (inlineMathHtmls.length === 1 && !/<math\b/i.test(out)) {
+          out = `${out}${inlineMathHtmls[0]}`;
+        }
+      }
+      return out;
+    };
+
+    const leafIdxByEl = new Map<Element, number>();
+    for (let i = 0; i < leafElements.length; i++) {
+      leafIdxByEl.set(leafElements[i], i);
+    }
+    const vetoedQuoteRunIndices: number[][] = headingAnalysis.vetoedQuoteRuns.map((run) =>
+      run.map((el) => leafIdxByEl.get(el)!).filter((idx) => idx !== undefined)
+    );
+
+    const formattedTargetHtmls = new Array<string>(extractedSourceBlocks.length);
+    const isMergedEmptyArr = new Uint8Array(extractedSourceBlocks.length);
+    for (let i = 0; i < extractedSourceBlocks.length; i++) {
+      const blockInfo = extractedSourceBlocks[i];
+      const isUntranslatedStreamTail = isPartialStream && i >= rawTargetParagraphs.length;
+      const targetRaw = alignedTargetTexts[i] ?? blockInfo.slottedText;
+      const isMergedEmpty =
+        !isUntranslatedStreamTail && rawTargetParagraphs.length > 0 && targetRaw.trim() === '';
+      isMergedEmptyArr[i] = isMergedEmpty ? 1 : 0;
+      if (!isMergedEmpty) {
+        const shouldFormatTargetHeti = applyChineseTypography && !isUntranslatedStreamTail;
+        const formattedTarget = this.formatInlineMarkup(targetRaw);
+        formattedTargetHtmls[i] = shouldFormatTargetHeti
+          ? applyHetiTextTypography(formattedTarget)
+          : formattedTarget;
+      } else {
+        formattedTargetHtmls[i] = '';
+      }
+    }
+
+    const needMono = variants.some((v) => v.bilingualMode === 'none');
+    const needSourceFirst = variants.some((v) => v.bilingualMode === 'source_first');
+    const needTargetFirst = variants.some((v) => v.bilingualMode === 'target_first');
+    const needBilingual = needSourceFirst || needTargetFirst;
+
+    let biBody: Element | null = null;
+    let biLeafElements: Element[] = [];
+    if (needMono && needBilingual) {
+      for (let i = 0; i < leafElements.length; i++) {
+        leafElements[i].setAttribute('data-tl-leaf-idx', String(i));
+      }
+      biBody = doc.body.cloneNode(true) as Element;
+      const clonedMarked = biBody.getElementsByTagName('*');
+      biLeafElements = new Array<Element>(leafElements.length);
+      for (let k = 0; k < clonedMarked.length; k++) {
+        const node = clonedMarked[k];
+        const attr = node.getAttribute('data-tl-leaf-idx');
+        if (attr !== null) {
+          biLeafElements[Number(attr)] = node;
+          node.removeAttribute('data-tl-leaf-idx');
+        }
+      }
+      for (let i = 0; i < leafElements.length; i++) {
+        leafElements[i].removeAttribute('data-tl-leaf-idx');
+      }
+    } else if (needBilingual) {
+      biBody = doc.body;
+      biLeafElements = leafElements;
+    }
+
+    const finalizeSerializedBody = (
+      rawBodyHtml: string,
+      markers: Array<{ std: string; weread: string }>,
+      orderedIds: string[],
+      idToDisplayNumber: Map<string, number>,
+      isBilingualPass: boolean
+    ) => {
+      const normalizedHtml = rawBodyHtml
+        .replace(/&nbsp;/gi, '&#160;')
+        .replace(
+          /<(br|hr|img|col|wbr|source|track|area|base|embed|input|link|meta|param)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi,
+          (m, tag, attrs) => (attrs.trim().endsWith('/') ? m : `<${tag}${attrs}/>`)
+        );
+
+      let asideSuffix = '';
+      if (orderedIds.length > 0) {
+        const asideBlocks: string[] = [];
+        for (const id of orderedIds) {
+          const displayNum = idToDisplayNumber.get(id)!;
+          const rawTargetText =
+            inlineTranslatedNotes[id] ||
+            inlineTranslatedNotes[`fn-${id}`] ||
+            internalizedFootnotes[id]?.plainText ||
+            internalizedFootnotes[`fn-${id}`]?.plainText ||
+            '';
+          asideBlocks.push(buildFootnoteAsideHtml(id, displayNum, rawTargetText, false));
+
+          if (isBilingualPass) {
+            const rawSourceText =
+              internalizedFootnotes[id]?.plainText ||
+              internalizedFootnotes[`fn-${id}`]?.plainText ||
+              inlineTranslatedNotes[id] ||
+              '';
+            asideBlocks.push(buildFootnoteAsideHtml(id, displayNum, rawSourceText, true));
+          }
+        }
+        asideSuffix = `\n\n${asideBlocks.join('\n\n')}`;
+      }
+
+      return {
+        renderForWeRead: (wereadMode: boolean): string => {
+          const resolved =
+            markers.length > 0
+              ? normalizedHtml.replace(/__TL_NR_MARK_(\d+)__/g, (_, idxStr) => {
+                  const rec = markers[Number(idxStr)];
+                  return wereadMode ? rec.weread : rec.std;
+                })
+              : normalizedHtml;
+          return asideSuffix ? `${resolved.trim()}${asideSuffix}` : resolved;
+        }
+      };
+    };
+
+    const createSlotMarkerRenderer = () => {
+      const orderedIds: string[] = [];
+      const idToDisplayNumber = new Map<string, number>();
+      const idCitationCount = new Map<string, number>();
+      const markers: Array<{ std: string; weread: string }> = [];
+
+      const getDisplayNum = (id: string) => {
+        let num = idToDisplayNumber.get(id);
+        if (!num) {
+          num = orderedIds.length + 1;
+          idToDisplayNumber.set(id, num);
+          orderedIds.push(id);
+        }
+        return num;
+      };
+
+      const renderSlots = (htmlFragment: string, isSourceInBilingual: boolean): string => {
+        if (
+          !htmlFragment ||
+          (!htmlFragment.includes('__FN_REF_') &&
+            !htmlFragment.includes('TRANSLITFNSLOT:') &&
+            !htmlFragment.includes('[^'))
+        ) {
+          return htmlFragment;
+        }
+        const replacer = (_match: string, rawId: string) => {
+          const id = String(rawId).trim().replace(/^fn-/, '');
+          if (!hasBackingFootnote(id)) {
+            return '';
+          }
+          const displayNum = getDisplayNum(id);
+          const countKey = isSourceInBilingual ? `src-${id}` : `tgt-${id}`;
+          const prevCount = idCitationCount.get(countKey) || 0;
+          idCitationCount.set(countKey, prevCount + 1);
+
+          const refIdAttr = isSourceInBilingual
+            ? prevCount === 0
+              ? `fnref-src-${id}`
+              : `fnref-src-${id}-${prevCount + 1}`
+            : prevCount === 0
+              ? `fnref-${id}`
+              : `fnref-${id}-${prevCount + 1}`;
+          const hrefTarget = isSourceInBilingual ? `#fn-src-${id}` : `#fn-${id}`;
+
+          const rawNoteText = isSourceInBilingual
+            ? internalizedFootnotes[id]?.plainText ||
+              internalizedFootnotes[`fn-${id}`]?.plainText ||
+              inlineTranslatedNotes[id] ||
+              ''
+            : inlineTranslatedNotes[id] ||
+              inlineTranslatedNotes[`fn-${id}`] ||
+              internalizedFootnotes[id]?.plainText ||
+              internalizedFootnotes[`fn-${id}`]?.plainText ||
+              '';
+          const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
+          const markerIdx = markers.length;
+          markers.push({
+            std: `<a id="${refIdAttr}" href="${hrefTarget}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`,
+            weread: `<a id="${refIdAttr}" href="${hrefTarget}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`
+          });
+          return `__TL_NR_MARK_${markerIdx}__`;
+        };
+
+        return htmlFragment
+          .replace(/__FN_REF_([A-Za-z0-9_-]+?)__/g, replacer)
+          .replace(/\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}/g, replacer)
+          .replace(/\[\^(?:fn-)?([A-Za-z0-9_-]+)\]/g, replacer);
+      };
+
+      return { orderedIds, idToDisplayNumber, markers, renderSlots };
+    };
+
+    const applyQuotePosAndInlineRoles = (body: Element, leaves: Element[]) => {
+      for (const runIdxList of vetoedQuoteRunIndices) {
+        const visible = runIdxList
+          .map((idx) => leaves[idx])
+          .filter((node) => node && node.getAttribute('data-translit-merged') !== 'true');
+        if (visible.length === 1) {
+          visible[0].setAttribute('data-translit-quote-pos', 'single');
+        } else if (visible.length > 1) {
+          visible.forEach((node, idx) => {
+            node.setAttribute(
+              'data-translit-quote-pos',
+              idx === 0 ? 'first' : idx === visible.length - 1 ? 'last' : 'mid'
+            );
+          });
+        }
+      }
+      this.stampInlineSemanticRoles(body, bookStyleRoles);
+    };
+
+    if (needMono) {
+      const slotRenderer = createSlotMarkerRenderer();
+      for (let i = 0; i < extractedSourceBlocks.length; i++) {
+        const blockInfo = extractedSourceBlocks[i];
+        const el = leafElements[i];
+        if (isMergedEmptyArr[i] === 1) {
+          this.writeHtmlIntoLeafElement(el, '');
+          el.setAttribute('data-translit-merged', 'true');
+          continue;
+        }
+        const renderedTargetHtml = renderInlineImageSlots(
+          slotRenderer.renderSlots(formattedTargetHtmls[i], false),
+          blockInfo.inlineImageHtmls,
+          blockInfo.inlineMathHtmls
+        );
+        this.writeHtmlIntoLeafElement(el, renderedTargetHtml);
+      }
+      applyQuotePosAndInlineRoles(doc.body, leafElements);
+      const finalizedMono = finalizeSerializedBody(
+        doc.body.innerHTML,
+        slotRenderer.markers,
+        slotRenderer.orderedIds,
+        slotRenderer.idToDisplayNumber,
+        false
+      );
+      for (const v of variants) {
+        if (v.bilingualMode === 'none') {
+          outMap.set(`none|${v.wereadMode ? 1 : 0}`, {
+            html: finalizedMono.renderForWeRead(v.wereadMode),
+            leafCount: nonEmptyLeafCount
+          });
+        }
+      }
+    }
+
+    if (needBilingual && biBody) {
+      const slotRenderer = createSlotMarkerRenderer();
+      type SwapAction =
+        | { kind: 'td_inner'; sourceInner: Element; targetInner: Element; brEl: Element }
+        | { kind: 'td_div'; hostEl: Element; srcOuter: string; tgtOuter: string }
+        | { kind: 'sibling'; sourceEl: Element; targetEl: Element }
+        | { kind: 'pair'; pairWrapper: Element; sourceEl: Element; targetEl: Element };
+      const swapActions: SwapAction[] = [];
+
+      const initialMode: BilingualMode = needSourceFirst ? 'source_first' : 'target_first';
+
+      for (let i = 0; i < extractedSourceBlocks.length; i++) {
+        const blockInfo = extractedSourceBlocks[i];
+        const el = biLeafElements[i];
+        const targetRaw = alignedTargetTexts[i] ?? blockInfo.slottedText;
+
+        const renderedSourceHtml = renderInlineImageSlots(
+          slotRenderer.renderSlots(this.formatInlineMarkup(blockInfo.slottedText), true),
+          blockInfo.inlineImageHtmls,
+          blockInfo.inlineMathHtmls
+        );
+        if (isMergedEmptyArr[i] === 1) {
+          el.classList.add('bilingual-source');
+          this.writeHtmlIntoLeafElement(el, renderedSourceHtml);
+          continue;
+        }
+        const renderedTargetHtml = renderInlineImageSlots(
+          slotRenderer.renderSlots(formattedTargetHtmls[i], false),
+          blockInfo.inlineImageHtmls,
+          blockInfo.inlineMathHtmls
+        );
+
+        if (
+          blockInfo.slottedText.trim() === targetRaw.trim() &&
+          /^[\d\W]+$/.test(blockInfo.slottedText.trim())
+        ) {
+          this.writeHtmlIntoLeafElement(el, renderedTargetHtml);
+          continue;
+        }
+
+        const tag = (el.tagName || '').toUpperCase();
+        if (tag === 'TD' || tag === 'TH') {
+          const innerTarget = this.resolveInnerWrapperTarget(el);
+          if (innerTarget !== el) {
+            const sourceInner = innerTarget;
+            const targetInner = innerTarget.cloneNode(true) as Element;
+            const brEl = doc.createElement('br');
+            this.stripIdsFromClone(targetInner);
+            sourceInner.classList.add('bilingual-source');
+            targetInner.classList.add('bilingual-target');
+            sourceInner.innerHTML = renderedSourceHtml;
+            targetInner.innerHTML = renderedTargetHtml;
+            if (initialMode === 'source_first') {
+              sourceInner.insertAdjacentElement('afterend', brEl);
+              brEl.insertAdjacentElement('afterend', targetInner);
+            } else {
+              sourceInner.insertAdjacentElement('beforebegin', targetInner);
+              targetInner.insertAdjacentElement('afterend', brEl);
+            }
+            swapActions.push({ kind: 'td_inner', sourceInner, targetInner, brEl });
+          } else {
+            const srcDiv = doc.createElement('div');
+            srcDiv.className = 'bilingual-source';
+            srcDiv.innerHTML = renderedSourceHtml;
+            const tgtDiv = doc.createElement('div');
+            tgtDiv.className = 'bilingual-target';
+            tgtDiv.innerHTML = renderedTargetHtml;
+            const srcOuter = srcDiv.outerHTML;
+            const tgtOuter = tgtDiv.outerHTML;
+            this.writeHtmlIntoLeafElement(
+              el,
+              initialMode === 'source_first' ? `${srcOuter}\n${tgtOuter}` : `${tgtOuter}\n${srcOuter}`
+            );
+            swapActions.push({ kind: 'td_div', hostEl: el, srcOuter, tgtOuter });
+          }
+        } else if (tag === 'LI' || tag === 'DT' || tag === 'DD') {
+          const sourceEl = el;
+          const targetEl = el.cloneNode(true) as Element;
+          this.stripIdsFromClone(targetEl);
+
+          sourceEl.classList.add('bilingual-source');
+          targetEl.classList.add('bilingual-target');
+
+          this.writeHtmlIntoLeafElement(sourceEl, renderedSourceHtml);
+          this.writeHtmlIntoLeafElement(targetEl, renderedTargetHtml, true);
+
+          if (initialMode === 'source_first') {
+            sourceEl.insertAdjacentElement('afterend', targetEl);
+          } else {
+            sourceEl.insertAdjacentElement('beforebegin', targetEl);
+          }
+          swapActions.push({ kind: 'sibling', sourceEl, targetEl });
+        } else {
+          const sourceEl = el;
+          const targetEl = el.cloneNode(true) as Element;
+          this.stripIdsFromClone(targetEl);
+
+          sourceEl.classList.add('bilingual-source');
+          targetEl.classList.add('bilingual-target');
+
+          this.writeHtmlIntoLeafElement(sourceEl, renderedSourceHtml);
+          this.writeHtmlIntoLeafElement(targetEl, renderedTargetHtml, true);
+
+          const pairWrapper = doc.createElement('div');
+          pairWrapper.className = 'bilingual-pair';
+          sourceEl.parentNode?.insertBefore(pairWrapper, sourceEl);
+
+          if (initialMode === 'source_first') {
+            pairWrapper.appendChild(sourceEl);
+            pairWrapper.appendChild(targetEl);
+          } else {
+            pairWrapper.appendChild(targetEl);
+            pairWrapper.appendChild(sourceEl);
+          }
+          swapActions.push({ kind: 'pair', pairWrapper, sourceEl, targetEl });
+        }
+      }
+
+      applyQuotePosAndInlineRoles(biBody, biLeafElements);
+      const finalizedInitial = finalizeSerializedBody(
+        biBody.innerHTML,
+        slotRenderer.markers,
+        slotRenderer.orderedIds,
+        slotRenderer.idToDisplayNumber,
+        true
+      );
+      for (const v of variants) {
+        if (v.bilingualMode === initialMode) {
+          outMap.set(`${initialMode}|${v.wereadMode ? 1 : 0}`, {
+            html: finalizedInitial.renderForWeRead(v.wereadMode),
+            leafCount: nonEmptyLeafCount
+          });
+        }
+      }
+
+      if (needSourceFirst && needTargetFirst) {
+        for (const act of swapActions) {
+          if (act.kind === 'pair') {
+            act.pairWrapper.appendChild(act.targetEl);
+            act.pairWrapper.appendChild(act.sourceEl);
+          } else if (act.kind === 'sibling') {
+            act.sourceEl.insertAdjacentElement('beforebegin', act.targetEl);
+          } else if (act.kind === 'td_inner') {
+            act.sourceInner.insertAdjacentElement('beforebegin', act.targetInner);
+            act.targetInner.insertAdjacentElement('afterend', act.brEl);
+          } else {
+            this.writeHtmlIntoLeafElement(act.hostEl, `${act.tgtOuter}\n${act.srcOuter}`);
+          }
+        }
+        const finalizedTargetFirst = finalizeSerializedBody(
+          biBody.innerHTML,
+          slotRenderer.markers,
+          slotRenderer.orderedIds,
+          slotRenderer.idToDisplayNumber,
+          true
+        );
+        for (const v of variants) {
+          if (v.bilingualMode === 'target_first') {
+            outMap.set(`target_first|${v.wereadMode ? 1 : 0}`, {
+              html: finalizedTargetFirst.renderForWeRead(v.wereadMode),
+              leafCount: nonEmptyLeafCount
+            });
+          }
+        }
+      }
+    }
+
+    return outMap;
+  }
+
   public mutateDomInPlace(
     originalXhtml: string,
     translatedPayload: string,
@@ -2774,7 +3286,6 @@ export class DomMutationEngine {
       isStreaming = false
     } = options;
 
-    // 1. Clean dual-channel wrapper tags & salvage inline footnote definitions from translatedPayload
     const inlineTranslatedNotes: Record<string, string> = { ...translatedFootnotes };
     let cleanTarget = translatedPayload || '';
 
@@ -2829,7 +3340,6 @@ export class DomMutationEngine {
     this.decomposeBlockquotes(doc.body);
     this.normalizeMixedContentContainers(doc.body);
 
-    // Remove any pre-existing footnote popup asides to avoid duplication
     for (const existingAside of Array.from(doc.body.children)) {
       if (isFootnotePopupElement(existingAside)) {
         existingAside.remove();
@@ -2864,7 +3374,6 @@ export class DomMutationEngine {
     const effectiveSourceText =
       sourcePayloadWithSlots || sourceSlottedTexts.join('\n\n');
 
-    // Sanitize rogue markdown block markers, images, and split dialogues merged with >>, >, or multi-line >
     const sanitizeBlockStructure = (raw: string) =>
       raw
         .replace(/!\[.*?\]\(.*?\)[\s\u00a0]*/g, '')
@@ -2906,11 +3415,6 @@ export class DomMutationEngine {
 
     rawTargetParagraphs = rawTargetParagraphs.map((p) => this.sanitizeTargetHtml(p));
 
-    // Backwards-compatibility for pre-existing cached translations generated before
-    // `isImmutableNumberCell` skipped `title-num` cells: if the first block is inside a
-    // `title-table` with a skipped `title-num` cell and `rawTargetParagraphs[0]` is a
-    // standalone chapter-number token (e.g. "第二章", "2", "Chapter 2"), consume it so
-    // the cached title and body paragraphs align 1-to-1 without shifting.
     if (
       !isPartialStream &&
       rawTargetParagraphs.length > 1 &&
@@ -2926,7 +3430,6 @@ export class DomMutationEngine {
       }
     }
 
-    // Align extractedSourceBlocks (N) with rawTargetParagraphs (M)
     const alignedTargetTexts = isPartialStream
       ? [
           ...rawTargetParagraphs,
@@ -2938,7 +3441,6 @@ export class DomMutationEngine {
           extractedSourceBlocks.map((b) => b.isHeadingLike)
         );
 
-    // Track footnote citations in chapter order
     const orderedIds: string[] = [];
     const idToDisplayNumber = new Map<string, number>();
     const idCitationCount = new Map<string, number>();
@@ -3054,7 +3556,6 @@ export class DomMutationEngine {
           el.setAttribute('data-translit-merged', 'true');
           continue;
         }
-        // Monolingual In-Place Mutation: keep element, classes, IDs, leading anchors, and inner wrapper shell intact
         const formattedTarget = this.formatInlineMarkup(targetRaw);
         const renderedTargetHtml = renderInlineImageSlots(
           renderFootnoteSlotsInHtml(
@@ -3066,7 +3567,6 @@ export class DomMutationEngine {
         );
         this.writeHtmlIntoLeafElement(el, renderedTargetHtml);
       } else {
-        // Bilingual In-Place Cloning
         const renderedSourceHtml = renderInlineImageSlots(
           renderFootnoteSlotsInHtml(
             this.formatInlineMarkup(blockInfo.slottedText),
@@ -3090,7 +3590,6 @@ export class DomMutationEngine {
           blockInfo.inlineMathHtmls
         );
 
-        // If source and target are identical (e.g. pure number "1" in table.title2 td.bor1), do not duplicate!
         if (
           blockInfo.slottedText.trim() === targetRaw.trim() &&
           /^[\d\W]+$/.test(blockInfo.slottedText.trim())
@@ -3101,8 +3600,6 @@ export class DomMutationEngine {
 
         const tag = (el.tagName || '').toUpperCase();
         if (tag === 'TD' || tag === 'TH') {
-          // Inside a table cell (e.g., <td class="top"><small class="calibre6">...</small></td>),
-          // clone the inner content block inside the same <td> and insert a <br/> so they stack vertically!
           const innerTarget = this.resolveInnerWrapperTarget(el);
           if (innerTarget !== el) {
             const sourceInner = innerTarget;
@@ -3151,9 +3648,6 @@ export class DomMutationEngine {
             sourceEl.insertAdjacentElement('beforebegin', targetEl);
           }
         } else {
-          // Standard block (<p class="sec1-titlea">, <p class="flush-left">, <h1>, <blockquote>, etc.):
-          // Clone the exact DOM element in-place so BOTH source and target keep original classes,
-          // wrapped inside a <div class="bilingual-pair"> container!
           const sourceEl = el;
           const targetEl = el.cloneNode(true) as Element;
           this.stripIdsFromClone(targetEl);
@@ -3179,7 +3673,6 @@ export class DomMutationEngine {
       }
     }
 
-    // Re-index quote-line positions across visible (non-merged) nodes in each quote run
     for (const run of headingAnalysis.vetoedQuoteRuns) {
       const visible = run.filter((node) => node.getAttribute('data-translit-merged') !== 'true');
       if (visible.length === 1) {
@@ -3194,11 +3687,8 @@ export class DomMutationEngine {
       }
     }
 
-    // Stamp inline semantic roles AFTER leaf HTML writes so surviving inline spans retain roles
     this.stampInlineSemanticRoles(doc.body, bookStyleRoles);
 
-    // Serialize body innerHTML cleanly for strict XML/EPUB3:
-    // HTML5 innerHTML serializes \u00a0 as &nbsp; (invalid without a DTD in strict XML) and strips "/>" on void tags.
     let htmlBody = doc.body.innerHTML
       .replace(/&nbsp;/gi, '&#160;')
       .replace(
@@ -3206,13 +3696,11 @@ export class DomMutationEngine {
         (m, tag, attrs) => (attrs.trim().endsWith('/') ? m : `<${tag}${attrs}/>`)
       );
 
-    // Append standard EPUB 3 <aside epub:type="footnote" class="footnote-popup"> nodes
     if (orderedIds.length > 0) {
       const asideBlocks: string[] = [];
       for (const id of orderedIds) {
         const displayNum = idToDisplayNumber.get(id)!;
 
-        // Target (translated) footnote aside
         const rawTargetText =
           inlineTranslatedNotes[id] ||
           inlineTranslatedNotes[`fn-${id}`] ||
@@ -3221,7 +3709,6 @@ export class DomMutationEngine {
           '';
         asideBlocks.push(buildFootnoteAsideHtml(id, displayNum, rawTargetText, false));
 
-        // In bilingual mode, also emit source (original) footnote aside (#fn-src-{id})
         if (isBilingual) {
           const rawSourceText =
             internalizedFootnotes[id]?.plainText ||
@@ -3243,7 +3730,6 @@ export class DomMutationEngine {
     newInnerHtml: string,
     removeLeadingPagebreakAnchors: boolean = false
   ): void {
-    // Preserve leading empty pagebreak anchors (<a id="p17" class="calibre4"></a>) on the primary element
     const savedAnchors: Element[] = [];
     while (el.firstChild) {
       const first = el.firstChild;
@@ -3274,10 +3760,11 @@ export class DomMutationEngine {
       );
       if (hostId) seenSavedIds.add(hostId);
 
-      for (const anchor of Array.from(innerWrapper.querySelectorAll('a[id]'))) {
-        if (isNoterefAnchor(anchor)) continue;
+      const anchors = innerWrapper.getElementsByTagName('a');
+      for (let k = 0; k < anchors.length; k++) {
+        const anchor = anchors[k];
         const aid = (anchor.getAttribute('id') || '').trim();
-        if (!aid || seenSavedIds.has(aid)) continue;
+        if (!aid || seenSavedIds.has(aid) || isNoterefAnchor(anchor)) continue;
         seenSavedIds.add(aid);
         const preservedAnchor = el.ownerDocument!.createElement('a');
         preservedAnchor.setAttribute('id', aid);
@@ -3290,7 +3777,6 @@ export class DomMutationEngine {
       el.innerHTML = newInnerHtml;
     }
 
-    // Re-prepend saved pagebreak anchors to `el`
     for (let i = savedAnchors.length - 1; i >= 0; i--) {
       el.insertBefore(savedAnchors[i], el.firstChild);
     }
@@ -3300,9 +3786,15 @@ export class DomMutationEngine {
     if (el.hasAttribute('id')) {
       el.removeAttribute('id');
     }
-    for (const child of Array.from(el.querySelectorAll('[id], a[name]'))) {
-      child.removeAttribute('id');
-      child.removeAttribute('name');
+    const descendants = el.getElementsByTagName('*');
+    for (let k = 0; k < descendants.length; k++) {
+      const child = descendants[k];
+      if (child.hasAttribute('id')) {
+        child.removeAttribute('id');
+      }
+      if (child.hasAttribute('name') && child.tagName.toUpperCase() === 'A') {
+        child.removeAttribute('name');
+      }
     }
   }
 
@@ -3321,20 +3813,12 @@ export class DomMutationEngine {
 
   private formatInlineMarkup(text: string): string {
     const sanitized = this.sanitizeTargetHtml(text);
-    // Convert any accidental Markdown **bold** or *italic* emitted by LLM into HTML tags
     const withMarkdownInline = sanitized
       .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
       .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<i>$2</i>');
     return sanitizeInlineXhtmlForLeaf(withMarkdownInline);
   }
 
-  /**
-   * Aligns M translated paragraphs back onto the N original DOM leaf blocks.
-   * When N === M (the 99% case), performs a direct 1-to-1 mapping.
-   * When N !== M (e.g. LLM merged or split a paragraph), uses dynamic programming
-   * weighted by footnote slot overlap, heading constraints, and length ratio so every
-   * original DOM block receives its corresponding translated text without dropping anything.
-   */
   public alignTargetParagraphsToDomBlocks(
     sourceTexts: string[],
     targetTexts: string[],
@@ -3383,71 +3867,103 @@ export class DomMutationEngine {
       return aligned;
     }
 
-    // DP to map M target paragraphs onto N source DOM blocks
-    const dp: Array<Array<{ cost: number; prevI: number; prevJ: number }>> = [];
-    for (let i = 0; i <= N; i++) {
-      dp[i] = [];
-      for (let j = 0; j <= M; j++) {
-        dp[i][j] = { cost: Infinity, prevI: -1, prevJ: -1 };
-      }
+    const sCleanArr = new Array<string>(N);
+    const sCleanLen = new Int32Array(N);
+    const sEndsSentence = new Uint8Array(N);
+    const sSlotArr: string[][] = new Array(N);
+    for (let i = 0; i < N; i++) {
+      const clean = sourceTexts[i].replace(/^#{1,6}\s+/, '').trim();
+      sCleanArr[i] = clean;
+      sCleanLen[i] = clean.length;
+      sEndsSentence[i] = /[。！？.!?]$/.test(clean) ? 1 : 0;
+      sSlotArr[i] = Array.from(new Set(extractFootnoteSlots(sourceTexts[i])));
     }
-    dp[0][0] = { cost: 0, prevI: -1, prevJ: -1 };
 
-    const scorePair = (sIndices: number[], tIndices: number[]): number => {
-      const sText = sIndices.map((idx) => sourceTexts[idx]).join(' ');
-      const tText = tIndices.map((idx) => targetTexts[idx]).join(' ');
+    const tCleanArr = new Array<string>(M);
+    const tCleanLen = new Int32Array(M);
+    const tEndsSentence = new Uint8Array(M);
+    const tSlotSets: Array<Set<string>> = new Array(M);
+    for (let j = 0; j < M; j++) {
+      const clean = targetTexts[j].replace(/^#{1,6}\s+/, '').trim();
+      tCleanArr[j] = clean;
+      tCleanLen[j] = clean.length;
+      tEndsSentence[j] = /[。！？.!?]$/.test(clean) ? 1 : 0;
+      tSlotSets[j] = new Set(extractFootnoteSlots(targetTexts[j]));
+    }
+
+    const cols = M + 1;
+    const totalStates = (N + 1) * cols;
+    const dpCost = new Float64Array(totalStates).fill(Infinity);
+    const dpPrevI = new Int32Array(totalStates).fill(-1);
+    const dpPrevJ = new Int32Array(totalStates).fill(-1);
+    dpCost[0] = 0;
+
+    const scoreOneToOne = (i: number, j: number): number => {
       let cost = 0;
+      const sLen = sCleanLen[i];
+      const tLen = tCleanLen[j];
+      if (isHeadingFlags[i]) {
+        const isShortTitleLike = tLen > 0 && tLen <= 45 && (tEndsSentence[j] === 0 || sEndsSentence[i] === 1);
+        cost += isShortTitleLike ? -45 : 140;
+      } else if (sLen > 80 && tLen > 0 && tLen <= 28 && tEndsSentence[j] === 0) {
+        cost += 65;
+      }
 
-      const sClean = sText.replace(/^#{1,6}\s+/, '').trim();
-      const tClean = tText.replace(/^#{1,6}\s+/, '').trim();
+      const sSlots = sSlotArr[i];
+      if (sSlots.length > 0) {
+        const tSet = tSlotSets[j];
+        for (let k = 0; k < sSlots.length; k++) {
+          cost += tSet.has(sSlots[k]) ? -40 : 25;
+        }
+      }
 
-      // Heading blocks strongly anchor 1-to-1 alignment and reject body paragraphs
-      const hasHeading = sIndices.some((idx) => isHeadingFlags[idx]);
+      const diff = Math.abs(sLen - tLen * 2.3) / Math.max(sLen, 16);
+      cost += Math.min(diff * 14, 35);
+      cost -= 5;
+      return cost;
+    };
+
+    const scoreMulti = (sStart: number, sCount: number, tStart: number, tCount: number): number => {
+      let cost = 0;
+      const sJoined = sourceTexts.slice(sStart, sStart + sCount).join(' ');
+      const tJoined = targetTexts.slice(tStart, tStart + tCount).join(' ');
+      const sClean = sJoined.replace(/^#{1,6}\s+/, '').trim();
+      const tClean = tJoined.replace(/^#{1,6}\s+/, '').trim();
+
+      let hasHeading = false;
+      for (let k = 0; k < sCount; k++) {
+        if (isHeadingFlags[sStart + k]) {
+          hasHeading = true;
+          break;
+        }
+      }
       if (hasHeading) {
-        if (sIndices.length > 1 || tIndices.length > 1) {
-          cost += 300;
+        cost += 300;
+      }
+
+      const sSlots = sCount === 1 ? sSlotArr[sStart] : Array.from(new Set(extractFootnoteSlots(sJoined)));
+      if (sSlots.length > 0) {
+        if (tCount === 1) {
+          const tSet = tSlotSets[tStart];
+          for (let k = 0; k < sSlots.length; k++) {
+            cost += tSet.has(sSlots[k]) ? -40 : 25;
+          }
         } else {
-          const sEndsSentence = /[。！？.!?]$/.test(sClean);
-          const tEndsSentence = /[。！？.!?]$/.test(tClean);
-          const isShortTitleLike = tClean.length > 0 && tClean.length <= 45 && (!tEndsSentence || sEndsSentence);
-          if (isShortTitleLike) {
-            cost -= 45;
-          } else {
-            cost += 140;
+          const tSet = new Set<string>();
+          for (let k = 0; k < tCount; k++) {
+            for (const sl of tSlotSets[tStart + k]) tSet.add(sl);
+          }
+          for (let k = 0; k < sSlots.length; k++) {
+            cost += tSet.has(sSlots[k]) ? -40 : 25;
           }
         }
-      } else {
-        if (
-          sIndices.length === 1 &&
-          tIndices.length === 1 &&
-          sClean.length > 80 &&
-          tClean.length > 0 &&
-          tClean.length <= 28 &&
-          !/[。！？.!?]$/.test(tClean)
-        ) {
-          cost += 65;
-        }
       }
 
-      // Footnote slot match bonus
-      const sSlots = new Set(extractFootnoteSlots(sText));
-      const tSlots = new Set(extractFootnoteSlots(tText));
-      for (const slot of sSlots) {
-        if (tSlots.has(slot)) {
-          cost -= 40;
-        } else {
-          cost += 25;
-        }
-      }
-
-      // Length ratio (English/Latin -> CJK averages ~2.3x character count)
       const diff = Math.abs(sClean.length - tClean.length * 2.3) / Math.max(sClean.length, 16);
       cost += Math.min(diff * 14, 35);
 
-      if (sIndices.length === 1 && tIndices.length === 1) {
-        cost -= 5;
-      } else if (sIndices.length > 1) {
-        cost += 10 * (sIndices.length - 1);
+      if (sCount > 1) {
+        cost += 10 * (sCount - 1);
       } else {
         cost += 12;
       }
@@ -3455,47 +3971,63 @@ export class DomMutationEngine {
       return cost;
     };
 
+    const useBand = N > 64 && M > 64;
+    const halfBand = useBand ? Math.max(48, Math.abs(N - M) + 24) : M;
+
     for (let i = 0; i < N; i++) {
-      for (let j = 0; j <= M; j++) {
-        const cur = dp[i][j].cost;
+      const rowOffset = i * cols;
+      const center = useBand ? Math.floor((i * M) / N) : 0;
+      const jMin = useBand ? Math.max(0, center - halfBand) : 0;
+      const jMax = useBand ? Math.min(M, center + halfBand) : M;
+
+      for (let j = jMin; j <= jMax; j++) {
+        const cur = dpCost[rowOffset + j];
         if (cur === Infinity) continue;
 
-        // 1 source block <- 1 target paragraph
         if (j + 1 <= M) {
-          const c = cur + scorePair([i], [j]);
-          if (c < dp[i + 1][j + 1].cost) {
-            dp[i + 1][j + 1] = { cost: c, prevI: i, prevJ: j };
+          const c = cur + scoreOneToOne(i, j);
+          const nextIdx = (i + 1) * cols + (j + 1);
+          if (c < dpCost[nextIdx]) {
+            dpCost[nextIdx] = c;
+            dpPrevI[nextIdx] = i;
+            dpPrevJ[nextIdx] = j;
           }
         }
-        // 1 source block <- 2 target paragraphs
         if (j + 2 <= M) {
-          const c = cur + scorePair([i], [j, j + 1]);
-          if (c < dp[i + 1][j + 2].cost) {
-            dp[i + 1][j + 2] = { cost: c, prevI: i, prevJ: j };
+          const c = cur + scoreMulti(i, 1, j, 2);
+          const nextIdx = (i + 1) * cols + (j + 2);
+          if (c < dpCost[nextIdx]) {
+            dpCost[nextIdx] = c;
+            dpPrevI[nextIdx] = i;
+            dpPrevJ[nextIdx] = j;
           }
         }
-        // 1 source block <- 3 target paragraphs
         if (j + 3 <= M) {
-          const c = cur + scorePair([i], [j, j + 1, j + 2]);
-          if (c < dp[i + 1][j + 3].cost) {
-            dp[i + 1][j + 3] = { cost: c, prevI: i, prevJ: j };
+          const c = cur + scoreMulti(i, 1, j, 3);
+          const nextIdx = (i + 1) * cols + (j + 3);
+          if (c < dpCost[nextIdx]) {
+            dpCost[nextIdx] = c;
+            dpPrevI[nextIdx] = i;
+            dpPrevJ[nextIdx] = j;
           }
         }
-        // 2, 3, or 4 source blocks <- 1 target paragraph (e.g. merged multi-line plaque/quote)
-        for (const sMerge of [2, 3, 4]) {
+        for (let sMerge = 2; sMerge <= 4; sMerge++) {
           if (i + sMerge <= N && j + 1 <= M) {
-            const sIdxList: number[] = [];
-            for (let k = 0; k < sMerge; k++) sIdxList.push(i + k);
-            const c = cur + scorePair(sIdxList, [j]);
-            if (c < dp[i + sMerge][j + 1].cost) {
-              dp[i + sMerge][j + 1] = { cost: c, prevI: i, prevJ: j };
+            const c = cur + scoreMulti(i, sMerge, j, 1);
+            const nextIdx = (i + sMerge) * cols + (j + 1);
+            if (c < dpCost[nextIdx]) {
+              dpCost[nextIdx] = c;
+              dpPrevI[nextIdx] = i;
+              dpPrevJ[nextIdx] = j;
             }
           }
         }
-        // 1 source block <- 0 target paragraphs (merged away; never inject untranslated source back into target)
         const cSkip = cur + 55;
-        if (cSkip < dp[i + 1][j].cost) {
-          dp[i + 1][j] = { cost: cSkip, prevI: i, prevJ: j };
+        const skipIdx = (i + 1) * cols + j;
+        if (cSkip < dpCost[skipIdx]) {
+          dpCost[skipIdx] = cSkip;
+          dpPrevI[skipIdx] = i;
+          dpPrevJ[skipIdx] = j;
         }
       }
     }
@@ -3505,9 +4037,10 @@ export class DomMutationEngine {
     let currJ = M;
 
     while (currI > 0) {
-      const step = dp[currI][currJ];
-      if (!step || step.prevI === -1) {
-        // Proportional fallback: preserve all M target segments without leaking untranslated source text
+      const stateIdx = currI * cols + currJ;
+      const prevI = dpPrevI[stateIdx];
+      const prevJ = dpPrevJ[stateIdx];
+      if (prevI === -1) {
         for (let k = 0; k < N; k++) {
           const startIdx = Math.floor((k * M) / N);
           const endIdx = Math.floor(((k + 1) * M) / N);
@@ -3519,7 +4052,6 @@ export class DomMutationEngine {
         }
         return result;
       }
-      const { prevI, prevJ } = step;
       const sCount = currI - prevI;
       const tCount = currJ - prevJ;
 

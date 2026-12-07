@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import JSZip from 'jszip';
+import { zipSync } from 'fflate';
 import { 
   FileCheck, Loader2, Download, AlertTriangle, 
   RefreshCw, Trash2, Save, Info, Plus, X, Eye, Ban, FileCode,
@@ -36,8 +37,10 @@ import { PageClassifier } from './services/pageClassifier';
 import { StyleClassifier } from './services/styleClassifier';
 import { AppStatus, AppConfig, Chapter, ProcessingLog, BilingualMode, BookStyleRoleMap, SessionState, TokenUsage, TokenUsageStats } from './types';
 import { RECOMMENDED_TRANSLATION_PROMPT, TWO_STEP_BASE_PROMPT } from './prompts';
+import { extractFootnoteSlots } from './services/footnotePool';
 import {
   GlossaryEntry,
+  PosteriorChunkInput,
   parseGlossaryEntries,
   glossaryEntriesToOutputStr,
   glossaryEntriesToRecord,
@@ -51,6 +54,7 @@ import {
   mergeChunkGlossaries,
   normalizeGlossaryKey,
   isGlossaryEntryCore,
+  orderGlossaryEntriesCoreFirst,
   hydrateGlossaryTiers,
   TermChange
 } from './utils/glossaryUtils';
@@ -58,9 +62,7 @@ import {
   isFootnoteSourceChapter,
   isChapterEffectivelySkippable,
   isChapterEffectivelyReference,
-  isChapterNonTranslatable,
-  buildPosteriorTextForChapter,
-  buildPosteriorChunksForChapter
+  isChapterNonTranslatable
 } from './utils/chapterUtils';
 
 const EMPTY_TOKEN_STATS: TokenUsageStats = {
@@ -92,6 +94,7 @@ const DEFAULT_CONFIG: AppConfig = {
   apiKey: '',
   baseUrl: '',
   modelName: '',
+  reasoningEffort: 'default',
   sourceLanguage: 'English',
   additionalContext: '',
   enableProofreading: true,
@@ -157,6 +160,8 @@ const App: React.FC = () => {
   const isClassifyingStylesRef = useRef<boolean>(false);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const isPauseRequested = useRef(false);
+  const isProcessingRef = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const updateBookStyleRoles = (roles: BookStyleRoleMap) => {
     bookStyleRolesRef.current = roles;
@@ -169,7 +174,23 @@ const App: React.FC = () => {
   const opfDirRef = useRef<string | undefined>(undefined);
   const cssFilesRef = useRef<string[] | undefined>(undefined);
   const cssContentsRef = useRef<string[]>([]);
+  const cssProfilesCacheRef = useRef<{ key: string; profiles: ReturnType<typeof parseEpubCssProfiles> }>({
+    key: '',
+    profiles: new Map()
+  });
   const activeChapterIndexRef = useRef<number>(-1);
+
+  const getCachedCssProfiles = (cssTexts: string[] = cssContentsRef.current) => {
+    if (!cssTexts || cssTexts.length === 0) return undefined;
+    const key = cssTexts.join('\u0001');
+    if (cssProfilesCacheRef.current.key !== key) {
+      cssProfilesCacheRef.current = {
+        key,
+        profiles: parseEpubCssProfiles(cssTexts)
+      };
+    }
+    return cssProfilesCacheRef.current.profiles;
+  };
   const activeChunkIndexRef = useRef<number>(0);
   const savedGlossaryEntriesRef = useRef<GlossaryEntry[]>([]);
   const driftFixesRef = useRef<Array<{ chapterTitle: string; key: string; oldVal: string; newVal: string; count: number }>>([]);
@@ -223,7 +244,7 @@ const App: React.FC = () => {
         cleaned.push(nextEntry);
       }
     }
-    return cleaned;
+    return orderGlossaryEntriesCoreFirst(cleaned);
   };
 
   const revokeDownloadUrl = () => {
@@ -236,6 +257,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     return () => {
+      abortControllerRef.current?.abort();
       if (lastDownloadUrlRef.current) {
         URL.revokeObjectURL(lastDownloadUrlRef.current);
         lastDownloadUrlRef.current = null;
@@ -258,12 +280,14 @@ const App: React.FC = () => {
               baseUrl: activeProfile.baseUrl,
               apiKey: activeProfile.apiKey,
               modelName: activeProfile.modelName,
+              reasoningEffort: activeProfile.reasoningEffort ?? 'default',
             }
           : hasSavedProfilesStore
             ? {
                 baseUrl: '',
                 apiKey: '',
                 modelName: '',
+                reasoningEffort: 'default',
               }
             : {};
 
@@ -648,7 +672,7 @@ const App: React.FC = () => {
       if (Object.keys(mergedRoles).length > 0) {
         updateBookStyleRoles(mergedRoles);
 
-        const cssProfiles = parseEpubCssProfiles(cssTexts);
+        const cssProfiles = getCachedCssProfiles(cssTexts);
         const domEngine = new DomMutationEngine();
         let updatedAnyChapter = false;
         const nextChapters = chaptersRef.current.map((ch) => {
@@ -774,20 +798,21 @@ const App: React.FC = () => {
             source: detectedLanguageSource
         });
 
-        try {
-            const arrayBuffer = await file.arrayBuffer();
-            await persistenceService.current.saveOriginalZip(arrayBuffer);
-        } catch (zipError) {
-            console.error("Failed to save original ZIP:", zipError);
-        }
-
         chaptersRef.current = extractedChapters;
-        setChapters(extractedChapters); // Sync state for UI
+        setChapters(extractedChapters);
         coverPathRef.current = coverPath;
         footnotePoolRef.current = new FootnotePool();
 
-        await persistenceService.current.saveChapters(extractedChapters);
-        await persistenceService.current.saveImages(images);
+        await Promise.all([
+          file
+            .arrayBuffer()
+            .then((arrayBuffer) => persistenceService.current.saveOriginalZip(arrayBuffer))
+            .catch((zipError) => {
+              console.error("Failed to save original ZIP:", zipError);
+            }),
+          persistenceService.current.saveChapters(extractedChapters),
+          persistenceService.current.saveImages(images)
+        ]);
         
         const initialSession: SessionState = {
             status: AppStatus.IDLE, // Keep IDLE so user can review chapters before starting
@@ -853,6 +878,10 @@ const App: React.FC = () => {
   };
 
   const handleReset = async () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    isProcessingRef.current = false;
+    isPauseRequested.current = false;
     addLog("Clearing all cache and state...", "info");
     try {
         await persistenceService.current.clearSession();
@@ -933,17 +962,85 @@ const App: React.FC = () => {
       : basePrompt;
   };
 
+  interface PrecomputedChapterChunks {
+    chapterIndex: number;
+    chunks: Array<{
+      text: string;
+      notes: Array<{ dedupeKey: string; text: string }>;
+    }>;
+  }
+
+  const buildPrecomputedBookChunks = (
+    chaptersList: Chapter[],
+    aiService: AiService,
+    enableProofreading: boolean
+  ): Array<PrecomputedChapterChunks | null> => {
+    const chunkSize = enableProofreading ? 1800 : undefined;
+    return chaptersList.map((ch, idx) => {
+      if (!ch) return null;
+      const bodyText = (ch.slottedMarkdown || ch.markdown || '').trim();
+      if (!bodyText) return null;
+      const chapterIndex = ch.index ?? idx;
+      const rawChunks = aiService.splitTextIntoChunks(bodyText, chunkSize);
+      const fns = ch.internalizedFootnotes || {};
+      return {
+        chapterIndex,
+        chunks: rawChunks.map((chunk) => {
+          const notes: Array<{ dedupeKey: string; text: string }> = [];
+          for (const fnId of extractFootnoteSlots(chunk)) {
+            const cleanId = fnId.replace(/^fn-/, '');
+            const fnNode = fns[cleanId] || fns[fnId] || fns[`fn-${cleanId}`];
+            if (!fnNode?.plainText) continue;
+            const trimmed = fnNode.plainText.trim();
+            if (!trimmed) continue;
+            const dedupeKey = fnNode.key || `${chapterIndex}:${fnNode.namespaceId || fnNode.originalId}`;
+            notes.push({ dedupeKey, text: trimmed });
+          }
+          return { text: chunk, notes };
+        })
+      };
+    });
+  };
+
+  const slicePosteriorChunksFromPrecomputed = (
+    precomputed: Array<PrecomputedChapterChunks | null>,
+    chaptersList: Chapter[],
+    currentIndex: number,
+    smartSkip: boolean
+  ): PosteriorChunkInput[] => {
+    const result: PosteriorChunkInput[] = [];
+    const seenFootnoteKeys = new Set<string>();
+    const start = Math.max(0, currentIndex + 1);
+    for (let i = start; i < chaptersList.length; i++) {
+      const ch = chaptersList[i];
+      if (!ch || isChapterNonTranslatable(ch, smartSkip)) continue;
+      const entry = precomputed[i];
+      if (!entry) continue;
+      for (const chunkItem of entry.chunks) {
+        const noteTexts: string[] = [];
+        for (const n of chunkItem.notes) {
+          if (seenFootnoteKeys.has(n.dedupeKey)) continue;
+          seenFootnoteKeys.add(n.dedupeKey);
+          noteTexts.push(n.text);
+        }
+        const combined = noteTexts.length > 0 ? `${chunkItem.text}\n${noteTexts.join('\n')}` : chunkItem.text;
+        result.push({ chapterIndex: entry.chapterIndex, text: combined });
+      }
+    }
+    return result;
+  };
+
   const processChapter = async (
     index: number, 
     aiService: AiService, 
     chapters: Chapter[], 
     effectiveSystemInstruction: string,
     forceTranslateIndices: number[] = [],
-    startGlossary: string = ""
+    startGlossary: string = "",
+    precomputedBookChunks?: Array<PrecomputedChapterChunks | null>
   ): Promise<string> => {
     const chapter = chapters[index];
-    const activeCssProfiles =
-      cssContentsRef.current.length > 0 ? parseEpubCssProfiles(cssContentsRef.current) : undefined;
+    const activeCssProfiles = getCachedCssProfiles();
     if (
       epubService.current.refreshChapterPayloadIfNeeded(
         chapter,
@@ -1019,11 +1116,14 @@ const App: React.FC = () => {
         if (!chapter.chunkGlossaries) chapter.chunkGlossaries = [];
         
         const initialGlossaryForChapter = currentGlossary;
-        const posteriorBookChunks = buildPosteriorChunksForChapter(
-            chapters,
-            index,
-            config.smartSkip,
-            (txt) => aiService.splitTextIntoChunks(txt, config.enableProofreading ? 1800 : undefined)
+        const activePrecomputed =
+          precomputedBookChunks ||
+          buildPrecomputedBookChunks(chapters, aiService, config.enableProofreading);
+        const posteriorBookChunks = slicePosteriorChunksFromPrecomputed(
+          activePrecomputed,
+          chapters,
+          index,
+          config.smartSkip
         );
 
         const result = await aiService.translateContent(
@@ -1073,7 +1173,10 @@ const App: React.FC = () => {
                           } else {
                               const addedCount = await persistenceService.current.saveGlossaryTerms(trulyNewEntries);
                               if (addedCount > 0) {
-                                  const masterEntries = await persistenceService.current.loadGlossaryEntries();
+                                  const masterEntries = mergeGlossaryEntries(
+                                      savedGlossaryEntriesRef.current,
+                                      trulyNewEntries
+                                  );
                                   savedGlossaryEntriesRef.current = masterEntries.map(e => ({ ...e }));
                                   setGlossaryEntries(masterEntries);
                                   const fullStr = glossaryEntriesToOutputStr(masterEntries);
@@ -1148,8 +1251,10 @@ const App: React.FC = () => {
                   }
                   chapter.translatedMarkdown = chapter.translatedChunks.filter(Boolean).join('\n\n');
                   setChapters([...chaptersRef.current]);
-                  await persistenceService.current.updateChapter(chapter);
-                  await saveSessionState(AppStatus.TRANSLATING);
+                  await Promise.all([
+                    persistenceService.current.updateChapter(chapter),
+                    saveSessionState(AppStatus.TRANSLATING)
+                  ]);
               }
 
               return currentGlossary;
@@ -1157,7 +1262,7 @@ const App: React.FC = () => {
           chapter.translatedChunks,
           forceTranslateIndices,
           initialGlossaryForChapter,
-          buildPosteriorTextForChapter(chapters, index, config.smartSkip),
+          '',
           chapter.internalizedFootnotes || {},
           footnotePoolRef.current,
           {
@@ -1202,6 +1307,9 @@ const App: React.FC = () => {
   };
 
   const handleRetryChapter = async (index: number) => {
+    if (isProcessingRef.current) {
+      return;
+    }
     if (
       status !== AppStatus.IDLE &&
       status !== AppStatus.ERROR &&
@@ -1210,14 +1318,18 @@ const App: React.FC = () => {
     ) {
       return;
     }
+    const prevStatus = status;
+    isProcessingRef.current = true;
     isPauseRequested.current = false;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setStatus(AppStatus.TRANSLATING);
     
     try {
-        const aiService = new AiService(config, recordTokenUsage);
+        const aiService = new AiService(config, recordTokenUsage, controller.signal);
         const chapters = chaptersRef.current;
         const chapter = chapters[index];
-        const activeCssProfiles =
-          cssContentsRef.current.length > 0 ? parseEpubCssProfiles(cssContentsRef.current) : undefined;
+        const activeCssProfiles = getCachedCssProfiles();
         if (
           epubService.current.refreshChapterPayloadIfNeeded(
             chapter,
@@ -1232,6 +1344,7 @@ const App: React.FC = () => {
 
         if (isChapterNonTranslatable(chapter, config.smartSkip)) {
             addLog(`Chapter "${chapter.title}" is marked as skipped/reference/footnote-source and does not need translation.`, 'info');
+            setStatus(prevStatus);
             return;
         }
 
@@ -1301,11 +1414,13 @@ const App: React.FC = () => {
         const currentProgress = Math.min(100, (stepsDoneCount / totalSteps) * 100);
         updateProgress(currentProgress);
         
-        if ((status === AppStatus.COMPLETED || Math.floor(currentProgress) >= 100) && currentFile) {
+        if ((prevStatus === AppStatus.COMPLETED || Math.floor(currentProgress) >= 100) && currentFile) {
             await rebuildEpub(chapters, config, currentFile.name);
         } else {
-            if (status !== AppStatus.COMPLETED) {
+            if (prevStatus !== AppStatus.COMPLETED) {
                 setStatus(AppStatus.IDLE);
+            } else {
+                setStatus(prevStatus);
             }
         }
     } catch (e) {
@@ -1317,6 +1432,11 @@ const App: React.FC = () => {
         }
         addLog(`Retry failed: ${e instanceof Error ? e.message : 'Unknown error'}`, 'error');
         setStatus(AppStatus.ERROR);
+    } finally {
+        isProcessingRef.current = false;
+        if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+        }
     }
   };
 
@@ -1425,7 +1545,9 @@ const App: React.FC = () => {
   };
 
   const handleUpdateGlossary = async (newText: string) => {
-    const newEntries = hydrateGlossaryTiers(parseGlossaryEntries(newText), savedGlossaryEntriesRef.current);
+    const newEntries = orderGlossaryEntriesCoreFirst(
+      hydrateGlossaryTiers(parseGlossaryEntries(newText), savedGlossaryEntriesRef.current)
+    );
     const changes = detectGlossaryChanges(
       glossaryEntriesToRecord(savedGlossaryEntriesRef.current),
       glossaryEntriesToRecord(newEntries)
@@ -1462,18 +1584,22 @@ const App: React.FC = () => {
 
   const handleToggleBulkEdit = () => {
     if (isBulkEdit) {
-      const parsed = hydrateGlossaryTiers(parseGlossaryEntries(liveGlossaryRef.current), glossaryEntries);
+      const parsed = orderGlossaryEntriesCoreFirst(
+        hydrateGlossaryTiers(parseGlossaryEntries(liveGlossaryRef.current), glossaryEntries)
+      );
       setEditingTermKey(null);
       setGlossaryEntries(parsed);
+      updateLiveGlossary(glossaryEntriesToOutputStr(parsed));
       setIsBulkEdit(false);
     } else {
       const { entries: resolved, conflictKey } = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
       if (conflictKey) {
         addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, "error");
       }
+      const ordered = orderGlossaryEntriesCoreFirst(resolved);
       setEditingTermKey(null);
-      setGlossaryEntries(resolved);
-      updateLiveGlossary(glossaryEntriesToOutputStr(resolved));
+      setGlossaryEntries(ordered);
+      updateLiveGlossary(glossaryEntriesToOutputStr(ordered));
       setIsBulkEdit(true);
     }
   };
@@ -1495,7 +1621,10 @@ const App: React.FC = () => {
        index++;
        newKey = `新词条_${index}`;
      }
-     const nextEntries: GlossaryEntry[] = [...glossaryEntries, { key: newKey, value: "", tier: 'core' }];
+     const nextEntries = orderGlossaryEntriesCoreFirst([
+       ...glossaryEntries,
+       { key: newKey, value: "", tier: 'core' }
+     ]);
      setGlossaryEntries(nextEntries);
      updateLiveGlossary(glossaryEntriesToOutputStr(nextEntries));
   };
@@ -1647,9 +1776,10 @@ const App: React.FC = () => {
   };
 
   const handlePause = () => {
-    if (status === AppStatus.TRANSLATING ||  status === AppStatus.PARSING) {
+    if (status === AppStatus.TRANSLATING || status === AppStatus.PARSING || isProcessingRef.current) {
         isPauseRequested.current = true;
-        addLog("Pause requested. Finish current chapter and stopping...", "info");
+        abortControllerRef.current?.abort();
+        addLog("Pause requested. Stopping active request and saving progress...", "info");
     }
   };
 
@@ -1741,10 +1871,9 @@ const App: React.FC = () => {
           { kind: 'single', mode: 'none', wereadMode: true },
           { chaptersList, sessionConfig, fileName }
         );
-        const originalZip = await new JSZip().loadAsync(ctx.zipBuffer);
-        const blob = await epubService.current.generateEpub(
+        const blob = await epubService.current.generateEpubFromBuffer(
           ctx.chaptersToPack,
-          originalZip,
+          ctx.zipBuffer,
           ctx.opfPath,
           ctx.opfDir,
           ctx.cssFiles,
@@ -1884,44 +2013,36 @@ const App: React.FC = () => {
 
     try {
       const ctx = await prepareEpubExportContext({ kind: 'all' });
-      const bundleZip = new JSZip();
-
-      for (let i = 0; i < EXPORT_VARIANTS.length; i++) {
-        const variant = EXPORT_VARIANTS[i];
-        setExportNotification({
-          type: 'process',
-          message: `正在编译并打包全版本合集 (${i + 1}/${EXPORT_VARIANTS.length})：${variant.editionLabel}·${variant.label}...`
-        });
-
-        const originalZip = await new JSZip().loadAsync(ctx.zipBuffer);
-        const epubBlob = await epubService.current.generateEpub(
-          ctx.chaptersToPack,
-          originalZip,
-          ctx.opfPath,
-          ctx.opfDir,
-          ctx.cssFiles,
-          ctx.baseName,
-          'Chinese (Simplified)',
-          undefined,
-          ctx.excludeFileNames,
-          variant.mode,
-          variant.wereadMode,
-          bookStyleRolesRef.current
-        );
-
-        const epubFileName = `${ctx.baseName}${variant.suffix}.epub`;
-        bundleZip.file(epubFileName, epubBlob);
-      }
+      const variantResults = await epubService.current.generateEpubVariantsFromBuffer(
+        ctx.chaptersToPack,
+        ctx.zipBuffer,
+        ctx.opfPath,
+        ctx.opfDir,
+        ctx.cssFiles,
+        ctx.baseName,
+        'Chinese (Simplified)',
+        undefined,
+        ctx.excludeFileNames,
+        EXPORT_VARIANTS.map((v) => ({
+          mode: v.mode,
+          wereadMode: v.wereadMode,
+          suffix: v.suffix
+        })),
+        bookStyleRolesRef.current
+      );
 
       setExportNotification({
         type: 'process',
         message: '正在生成 ZIP 压缩包，请稍候...'
       });
 
-      const zipBlob = await bundleZip.generateAsync({
-        type: 'blob',
-        compression: 'STORE'
-      });
+      const bundleInput: Record<string, [Uint8Array, { level: 0 }]> = {};
+      for (const item of variantResults) {
+        const epubFileName = `${ctx.baseName}${item.suffix}.epub`;
+        bundleInput[epubFileName] = [item.data, { level: 0 }];
+      }
+      const bundleBytes = zipSync(bundleInput, { level: 0 });
+      const zipBlob = new Blob([bundleBytes.slice()], { type: 'application/zip' });
 
       const downloadFileName = `${ctx.baseName}【TransLit-全版本合集】.zip`;
       const { success: triggered, url } = triggerFileDownload(zipBlob, downloadFileName);
@@ -1961,10 +2082,9 @@ const App: React.FC = () => {
 
     try {
       const ctx = await prepareEpubExportContext({ kind: 'single', mode, wereadMode });
-      const originalZip = await new JSZip().loadAsync(ctx.zipBuffer);
-      const blob = await epubService.current.generateEpub(
+      const blob = await epubService.current.generateEpubFromBuffer(
         ctx.chaptersToPack,
-        originalZip,
+        ctx.zipBuffer,
         ctx.opfPath,
         ctx.opfDir,
         ctx.cssFiles,
@@ -2004,10 +2124,21 @@ const App: React.FC = () => {
   };
 
   const startProcessing = async (mode: 'normal' | 'retry' = 'normal') => {
+    if (isProcessingRef.current) return;
     if (!currentFile && !chaptersRef.current.length) return;
 
+    isProcessingRef.current = true;
+    isPauseRequested.current = false;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setStatus(
+      chaptersRef.current.length === 0 && currentFile
+        ? AppStatus.PARSING
+        : AppStatus.TRANSLATING
+    );
+
     try {
-      const aiService = new AiService(config, recordTokenUsage);
+      const aiService = new AiService(config, recordTokenUsage, controller.signal);
       
       if (chaptersRef.current.length === 0 && currentFile) {
         setStatus(AppStatus.PARSING);
@@ -2103,6 +2234,12 @@ const App: React.FC = () => {
         }
       }
 
+      const precomputedBookChunks = buildPrecomputedBookChunks(
+        chaptersRef.current,
+        aiService,
+        config.enableProofreading
+      );
+
       for (let i = 0; i < chaptersRef.current.length; i++) {
         if (isPauseRequested.current) {
             addLog("Process paused by user.", "info");
@@ -2127,7 +2264,15 @@ const App: React.FC = () => {
             chapterFallbacks.sort((a, b) => a - b);
         }
 
-        runningGlossary = await processChapter(i, aiService, chaptersRef.current, effectiveSystemInstruction, chapterFallbacks, runningGlossary);
+        runningGlossary = await processChapter(
+          i,
+          aiService,
+          chaptersRef.current,
+          effectiveSystemInstruction,
+          chapterFallbacks,
+          runningGlossary,
+          precomputedBookChunks
+        );
         chaptersTranslatedCount++;
         addLog(`Finished Chapter ${i+1}`, "success");
         
@@ -2175,6 +2320,11 @@ const App: React.FC = () => {
       setStatus(AppStatus.ERROR);
       await saveSessionState(AppStatus.ERROR);
       addLog(`Error: ${error instanceof Error ? error.message : 'Unknown error'}`, "error");
+    } finally {
+      isProcessingRef.current = false;
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
   };
 
@@ -3272,121 +3422,155 @@ const App: React.FC = () => {
                             />
                         ) : (
                                 <div className="flex-1 overflow-hidden flex flex-col">
-                                    <div className="p-3 border-b border-neutral-200 bg-neutral-50 flex flex-wrap items-center justify-between gap-3">
-                                        <div className="flex items-center gap-2 text-[10px] font-mono text-neutral-600 uppercase tracking-widest">
-                                            <Tag className="w-3 h-3 text-neutral-500" />
-                                            <span>{glossaryEntries.length} 条术语 · {glossaryEntries.filter(isGlossaryEntryCore).length} 核心 · 按出现顺序</span>
-                                        </div>
-                                        <div className="relative flex-1 max-w-xs">
-                                            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
-                                            <input 
-                                                type="text" 
-                                                placeholder="搜索原文或统一译法..." 
+                                    {(() => {
+                                      const orderedEntries = orderGlossaryEntriesCoreFirst(glossaryEntries);
+                                      const coreCount = orderedEntries.filter(isGlossaryEntryCore).length;
+                                      const chunkCount = orderedEntries.length - coreCount;
+                                      const trimmedQuery = glossarySearch.trim();
+                                      const q = trimmedQuery ? normalizeGlossaryKey(trimmedQuery) : '';
+                                      const filteredEntries = q
+                                        ? orderedEntries.filter(({ key, value }) => {
+                                            const parsed = parseGlossaryValue(value);
+                                            return (
+                                              normalizeGlossaryKey(key).includes(q) ||
+                                              normalizeGlossaryKey(parsed).includes(q)
+                                            );
+                                          })
+                                        : orderedEntries;
+                                      const filteredCore = filteredEntries.filter(isGlossaryEntryCore);
+                                      const filteredChunk = filteredEntries.filter((e) => !isGlossaryEntryCore(e));
+
+                                      const renderGlossaryRow = (entry: GlossaryEntry) => {
+                                        const { key, value } = entry;
+                                        const parsed = parseGlossaryValue(value);
+                                        const isEditingKey = editingTermKey?.origKey === key;
+                                        const isCore = isGlossaryEntryCore(entry);
+                                        return (
+                                          <tr key={key} className="group/row hover:bg-neutral-50 transition-colors align-top">
+                                            <td className="p-1.5">
+                                              <div className="flex items-center gap-1.5">
+                                                <input
+                                                  type="text"
+                                                  value={isEditingKey ? editingTermKey.draft : key}
+                                                  onFocus={() => setEditingTermKey({ origKey: key, draft: key })}
+                                                  onChange={(e) => setEditingTermKey({ origKey: key, draft: e.target.value })}
+                                                  onBlur={() => {
+                                                    if (editingTermKey && editingTermKey.origKey === key) {
+                                                      commitTermKeyRename(key, editingTermKey.draft);
+                                                    }
+                                                  }}
+                                                  onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                      e.currentTarget.blur();
+                                                    } else if (e.key === 'Escape') {
+                                                      setEditingTermKey(null);
+                                                    }
+                                                  }}
+                                                  disabled={isWorking}
+                                                  className="w-full min-w-0 bg-transparent p-1.5 text-black outline-none focus:bg-neutral-100 rounded-none transition-colors font-mono text-sm font-semibold disabled:opacity-50"
+                                                />
+                                                {isCore ? (
+                                                  <span
+                                                    title="核心术语 · 常驻系统前缀 · 仅向后追加以维护前缀缓存"
+                                                    className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-neutral-900 text-white leading-none"
+                                                  >
+                                                    核心
+                                                  </span>
+                                                ) : (
+                                                  <span
+                                                    title="局部术语 · 仅在命中对应分片时注入，不占系统前缀"
+                                                    className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono border border-neutral-300 bg-neutral-100 text-neutral-600 leading-none"
+                                                  >
+                                                    局部
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </td>
+                                            <td className="p-1.5">
+                                              <input
+                                                type="text"
+                                                value={parsed}
+                                                onChange={(e) => handleUpdateTermTarget(key, e.target.value)}
+                                                disabled={isWorking}
+                                                className="w-full bg-transparent p-1.5 text-neutral-800 focus:text-black outline-none focus:bg-neutral-100 rounded-none transition-colors font-mono text-sm disabled:opacity-50"
+                                              />
+                                            </td>
+                                            <td className="p-1.5 text-right">
+                                              <button
+                                                onClick={() => handleDeleteTerm(key)}
+                                                disabled={isWorking}
+                                                className="p-1.5 text-neutral-400 hover:text-red-600 transition-colors rounded-none hover:bg-neutral-100 opacity-0 group-hover/row:opacity-100 border border-transparent hover:border-neutral-300 disabled:opacity-0"
+                                                title="删除术语"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            </td>
+                                          </tr>
+                                        );
+                                      };
+
+                                      return (
+                                        <>
+                                          <div className="p-3 border-b border-neutral-200 bg-neutral-50 flex flex-wrap items-center justify-between gap-3">
+                                            <div className="flex items-center gap-2 text-[10px] font-mono text-neutral-600 uppercase tracking-widest">
+                                              <Tag className="w-3 h-3 text-neutral-500" />
+                                              <span>
+                                                {orderedEntries.length} 条术语 · {coreCount} 核心 · {chunkCount} 局部 · 核心前置、仅向后追加
+                                              </span>
+                                            </div>
+                                            <div className="relative flex-1 max-w-xs">
+                                              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
+                                              <input
+                                                type="text"
+                                                placeholder="搜索原文或统一译法..."
                                                 value={glossarySearch}
                                                 onChange={(e) => setGlossarySearch(e.target.value)}
                                                 className="w-full bg-white border border-neutral-300 hover:border-neutral-400 focus:border-black pl-8 pr-3 py-1 text-xs text-black outline-none font-mono transition-colors"
-                                            />
-                                        </div>
-                                    </div>
+                                              />
+                                            </div>
+                                          </div>
 
-                                    <div className="flex-1 overflow-x-auto overflow-y-auto custom-scrollbar p-2">
-                                        <table className="w-full text-left border-collapse min-w-[640px]">
-                                            <thead>
+                                          <div className="flex-1 overflow-x-auto overflow-y-auto custom-scrollbar p-2">
+                                            <table className="w-full text-left border-collapse min-w-[640px]">
+                                              <thead>
                                                 <tr className="border-b border-neutral-200">
-                                                    <th className="p-3 text-[10px] uppercase tracking-widest text-neutral-500 font-mono font-bold w-1/2">原文词汇</th>
-                                                    <th className="p-3 text-[10px] uppercase tracking-widest text-neutral-500 font-mono font-bold w-1/2">统一译法</th>
-                                                    <th className="p-3 w-10"></th>
+                                                  <th className="p-3 text-[10px] uppercase tracking-widest text-neutral-500 font-mono font-bold w-1/2">原文词汇</th>
+                                                  <th className="p-3 text-[10px] uppercase tracking-widest text-neutral-500 font-mono font-bold w-1/2">统一译法</th>
+                                                  <th className="p-3 w-10"></th>
                                                 </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-neutral-200">
-                                                {glossaryEntries
-                                                    .filter(({ key, value }) => {
-                                                        if (!glossarySearch.trim()) return true;
-                                                        const q = normalizeGlossaryKey(glossarySearch);
-                                                        const parsed = parseGlossaryValue(value);
-                                                        return normalizeGlossaryKey(key).includes(q) || 
-                                                               normalizeGlossaryKey(parsed).includes(q);
-                                                    })
-                                                    .map((entry) => {
-                                                        const { key, value } = entry;
-                                                        const parsed = parseGlossaryValue(value);
-                                                        const isEditingKey = editingTermKey?.origKey === key;
-                                                        const isCore = isGlossaryEntryCore(entry);
-                                                        return (
-                                                            <tr key={key} className="group/row hover:bg-neutral-50 transition-colors align-top">
-                                                                <td className="p-1.5">
-                                                                    <div className="flex items-center gap-1.5">
-                                                                        <input 
-                                                                            type="text" 
-                                                                            value={isEditingKey ? editingTermKey.draft : key}
-                                                                            onFocus={() => setEditingTermKey({ origKey: key, draft: key })}
-                                                                            onChange={(e) => setEditingTermKey({ origKey: key, draft: e.target.value })}
-                                                                            onBlur={() => {
-                                                                              if (editingTermKey && editingTermKey.origKey === key) {
-                                                                                commitTermKeyRename(key, editingTermKey.draft);
-                                                                              }
-                                                                            }}
-                                                                            onKeyDown={(e) => {
-                                                                              if (e.key === 'Enter') {
-                                                                                e.currentTarget.blur();
-                                                                              } else if (e.key === 'Escape') {
-                                                                                setEditingTermKey(null);
-                                                                              }
-                                                                            }}
-                                                                            disabled={isWorking}
-                                                                            className="w-full min-w-0 bg-transparent p-1.5 text-black outline-none focus:bg-neutral-100 rounded-none transition-colors font-mono text-sm font-semibold disabled:opacity-50"
-                                                                        />
-                                                                        {isCore && (
-                                                                            <span
-                                                                                title="核心术语（常驻系统前缀）"
-                                                                                className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-neutral-900 text-white leading-none"
-                                                                            >
-                                                                                核心
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                </td>
-                                                                <td className="p-1.5">
-                                                                    <input 
-                                                                        type="text" 
-                                                                        value={parsed}
-                                                                        onChange={(e) => handleUpdateTermTarget(key, e.target.value)}
-                                                                        disabled={isWorking}
-                                                                        className="w-full bg-transparent p-1.5 text-neutral-800 focus:text-black outline-none focus:bg-neutral-100 rounded-none transition-colors font-mono text-sm disabled:opacity-50"
-                                                                    />
-                                                                </td>
-                                                                <td className="p-1.5 text-right">
-                                                                    <button 
-                                                                        onClick={() => handleDeleteTerm(key)}
-                                                                        disabled={isWorking}
-                                                                        className="p-1.5 text-neutral-400 hover:text-red-600 transition-colors rounded-none hover:bg-neutral-100 opacity-0 group-hover/row:opacity-100 border border-transparent hover:border-neutral-300 disabled:opacity-0"
-                                                                        title="删除术语"
-                                                                    >
-                                                                        <X className="w-3.5 h-3.5" />
-                                                                    </button>
-                                                                </td>
-                                                            </tr>
-                                                        );
-                                                    })}
-                                                {glossaryEntries.length === 0 && (
-                                                    <tr>
-                                                        <td colSpan={3} className="p-8 text-center text-neutral-400 font-mono text-sm">
-                                                            暂无术语
-                                                        </td>
-                                                    </tr>
+                                              </thead>
+                                              <tbody className="divide-y divide-neutral-200">
+                                                {filteredCore.map(renderGlossaryRow)}
+                                                {filteredCore.length > 0 && filteredChunk.length > 0 && (
+                                                  <tr key="__glossary_tier_divider__" className="bg-neutral-50 border-y border-neutral-300">
+                                                    <td colSpan={3} className="px-3 py-1.5 text-[10px] font-mono text-neutral-500 uppercase tracking-wider">
+                                                      局部术语 ({filteredChunk.length}) · 仅按分片命中注入，不占系统前缀缓存
+                                                    </td>
+                                                  </tr>
                                                 )}
-                                            </tbody>
-                                        </table>
-                                        <div className="p-3 border-t border-neutral-200 mt-1">
-                                            <button 
+                                                {filteredChunk.map(renderGlossaryRow)}
+                                                {orderedEntries.length === 0 && (
+                                                  <tr>
+                                                    <td colSpan={3} className="p-8 text-center text-neutral-400 font-mono text-sm">
+                                                      暂无术语
+                                                    </td>
+                                                  </tr>
+                                                )}
+                                              </tbody>
+                                            </table>
+                                            <div className="p-3 border-t border-neutral-200 mt-1">
+                                              <button
                                                 onClick={handleAddTerm}
                                                 disabled={isWorking}
                                                 className="flex items-center gap-2 text-[10px] font-mono text-neutral-600 hover:text-black transition-colors uppercase tracking-widest py-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                                            >
+                                              >
                                                 <Plus className="w-3 h-3" /> 新增术语
-                                            </button>
-                                        </div>
-                                    </div>
+                                              </button>
+                                            </div>
+                                          </div>
+                                        </>
+                                      );
+                                    })()}
                                 </div>
                         )}
                     </div>

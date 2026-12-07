@@ -3,7 +3,8 @@ import {
   GlossaryEntry,
   GlossaryTier,
   glossaryEntriesToRecord,
-  normalizeGlossaryKey
+  normalizeGlossaryKey,
+  orderGlossaryEntriesCoreFirst
 } from '../utils/glossaryUtils';
 
 type StoredGlossaryRecord = string | { value: string; order?: number; tier?: GlossaryTier };
@@ -22,6 +23,12 @@ const STORES = {
 export class PersistenceService {
   private db: IDBDatabase | null = null;
   private initPromise: Promise<void> | null = null;
+  private glossaryCache: {
+    entries: GlossaryEntry[];
+    lowerSet: Set<string>;
+    maxOrder: number;
+    isLegacyUnordered: boolean;
+  } | null = null;
 
   async init(): Promise<void> {
     if (this.db) return;
@@ -98,6 +105,7 @@ export class PersistenceService {
   }
 
   async clearSession(): Promise<void> {
+    this.glossaryCache = null;
     if (!this.db) return;
     
     return new Promise((resolve, reject) => {
@@ -257,14 +265,37 @@ export class PersistenceService {
 
   async saveGlossaryTerms(terms: GlossaryEntry[] | Record<string, string>): Promise<number> {
     return new Promise((resolve, reject) => {
-        const entries = this.normalizeGlossaryInput(terms);
+        const entries = orderGlossaryEntriesCoreFirst(this.normalizeGlossaryInput(terms));
         if (entries.length === 0) return resolve(0);
 
         const transaction = this.getTransaction(STORES.GLOSSARY, 'readwrite');
         const store = transaction.objectStore(STORES.GLOSSARY);
 
         let addedCount = 0;
+        if (this.glossaryCache) {
+            const cache = this.glossaryCache;
+            let nextOrder = Math.max(cache.maxOrder + 1, cache.entries.length);
+            for (const { key: term, value: translation, tier } of entries) {
+                const lower = normalizeGlossaryKey(term);
+                if (!lower || cache.lowerSet.has(lower)) continue;
+                cache.lowerSet.add(lower);
+                const order = nextOrder++;
+                cache.maxOrder = order;
+                cache.entries.push(tier ? { key: term, value: translation, tier } : { key: term, value: translation });
+                store.put(
+                  { value: translation, order, ...(tier ? { tier } : {}) },
+                  term
+                );
+                addedCount++;
+            }
+            cache.entries = orderGlossaryEntriesCoreFirst(cache.entries);
+            transaction.oncomplete = () => resolve(addedCount);
+            transaction.onerror = () => reject(transaction.error);
+            return;
+        }
+
         const existingLower = new Set<string>();
+        const existingEntries: GlossaryEntry[] = [];
         let maxOrder = -1;
         let existingCount = 0;
 
@@ -273,16 +304,17 @@ export class PersistenceService {
             const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
             if (cursor) {
                 existingCount++;
-                existingLower.add(normalizeGlossaryKey(String(cursor.key)));
+                const key = String(cursor.key);
+                existingLower.add(normalizeGlossaryKey(key));
                 const rawVal = cursor.value as StoredGlossaryRecord | null | undefined;
-                if (
-                    rawVal &&
-                    typeof rawVal === 'object' &&
-                    typeof rawVal.order === 'number' &&
-                    Number.isFinite(rawVal.order) &&
-                    rawVal.order > maxOrder
-                ) {
+                if (typeof rawVal === 'string') {
+                  existingEntries.push({ key, value: rawVal });
+                } else if (rawVal && typeof rawVal === 'object' && typeof rawVal.value === 'string') {
+                  const tier = rawVal.tier === 'core' || rawVal.tier === 'chunk' ? rawVal.tier : undefined;
+                  existingEntries.push(tier ? { key, value: rawVal.value, tier } : { key, value: rawVal.value });
+                  if (typeof rawVal.order === 'number' && Number.isFinite(rawVal.order) && rawVal.order > maxOrder) {
                     maxOrder = rawVal.order;
+                  }
                 }
                 cursor.continue();
                 return;
@@ -293,12 +325,21 @@ export class PersistenceService {
                 const lower = normalizeGlossaryKey(term);
                 if (!lower || existingLower.has(lower)) continue;
                 existingLower.add(lower);
+                const order = nextOrder++;
+                maxOrder = order;
+                existingEntries.push(tier ? { key: term, value: translation, tier } : { key: term, value: translation });
                 store.put(
-                  { value: translation, order: nextOrder++, ...(tier ? { tier } : {}) },
+                  { value: translation, order, ...(tier ? { tier } : {}) },
                   term
                 );
                 addedCount++;
             }
+            this.glossaryCache = {
+              entries: orderGlossaryEntriesCoreFirst(existingEntries),
+              lowerSet: existingLower,
+              maxOrder,
+              isLegacyUnordered: false
+            };
         };
 
         cursorReq.onerror = () => reject(cursorReq.error);
@@ -363,8 +404,22 @@ export class PersistenceService {
             }
             return a.order === undefined ? -1 : 1;
           });
+          const rawEntries = rows.map(({ key, value, tier }) => (tier ? { key, value, tier } : { key, value }));
+          const entries = orderGlossaryEntriesCoreFirst(rawEntries);
+          let maxOrder = -1;
+          const lowerSet = new Set<string>();
+          for (const r of rows) {
+            lowerSet.add(normalizeGlossaryKey(r.key));
+            if (r.order !== undefined && r.order > maxOrder) maxOrder = r.order;
+          }
+          this.glossaryCache = {
+            entries: entries.map((e) => ({ ...e })),
+            lowerSet,
+            maxOrder,
+            isLegacyUnordered
+          };
           resolve({
-            entries: rows.map(({ key, value, tier }) => (tier ? { key, value, tier } : { key, value })),
+            entries,
             isLegacyUnordered
           });
         };
@@ -384,14 +439,22 @@ export class PersistenceService {
 
   async replaceGlossary(terms: GlossaryEntry[] | Record<string, string>): Promise<void> {
     return new Promise((resolve, reject) => {
-        const entries = this.normalizeGlossaryInput(terms);
+        const entries = orderGlossaryEntriesCoreFirst(this.normalizeGlossaryInput(terms));
         const transaction = this.getTransaction(STORES.GLOSSARY, 'readwrite');
         const store = transaction.objectStore(STORES.GLOSSARY);
 
         store.clear();
+        const lowerSet = new Set<string>();
         entries.forEach((entry, idx) => {
+            lowerSet.add(normalizeGlossaryKey(entry.key));
             store.put({ value: entry.value, order: idx, ...(entry.tier ? { tier: entry.tier } : {}) }, entry.key);
         });
+        this.glossaryCache = {
+          entries: entries.map((e) => ({ ...e })),
+          lowerSet,
+          maxOrder: entries.length - 1,
+          isLegacyUnordered: false
+        };
 
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error);

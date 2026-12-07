@@ -15,7 +15,6 @@ import {
 } from '../services/domMutationEngine';
 import { Chapter, BilingualMode, BookStyleRoleMap, FootnoteNode } from '../types';
 
-// Helper to resolve relative paths in EPUB
 export const resolveEpubPath = (basePath: string, relativePath: string): string => {
   if (!relativePath || relativePath.startsWith('http') || relativePath.startsWith('data:')) return relativePath;
 
@@ -104,10 +103,6 @@ export const LogoWatermark: React.FC = () => (
   </svg>
 );
 
-/**
- * Transforms raw markdown containing internal __FN_REF_{id}__ slots or {{TRANSLITFNSLOT:...}}
- * into user-friendly [注N](#fn-{id} "title") links for studio preview.
- */
 export const formatMarkdownForPreview = (
   rawMd: string,
   internalizedFootnotes: Record<string, FootnoteNode> = {},
@@ -170,7 +165,7 @@ export interface EpubFinishedPreviewProps {
   forceOriginal?: boolean;
 }
 
-export const EpubFinishedPreview: React.FC<EpubFinishedPreviewProps> = ({
+export const EpubFinishedPreview: React.FC<EpubFinishedPreviewProps> = React.memo(({
   chapter,
   displayMode,
   bookCssTexts,
@@ -245,7 +240,6 @@ export const EpubFinishedPreview: React.FC<EpubFinishedPreviewProps> = ({
       }
     );
 
-    // Strip any raw <script> tags (paired or self-closing) from publisher HTML for preview safety
     return mutated
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
       .replace(/<script\b[^>]*\/>/gi, '');
@@ -320,7 +314,6 @@ export const EpubFinishedPreview: React.FC<EpubFinishedPreviewProps> = ({
               break;
             }
           } catch {
-            // Try next candidate
           }
         }
       }
@@ -547,4 +540,4 @@ ${safeHtml}
       )}
     </div>
   );
-};
+});

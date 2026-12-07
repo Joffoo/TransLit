@@ -6,6 +6,8 @@ import {
   auditChunkSilentDrift,
   safeReplaceKeyword,
   isGlossaryEntryCore,
+  orderGlossaryEntriesCoreFirst,
+  mergeGlossaryEntries,
   hydrateGlossaryTiers
 } from '../utils/glossaryUtils.ts';
 import { AiService } from '../services/geminiService.ts';
@@ -306,6 +308,142 @@ async function runTests() {
       assert.equal(res.content, '标准译名出现了。');
       assert.equal(res.driftFixes.length, 1);
       console.log('  [PASS] reconcileGlossaryDrift still guards L2 terms against full master glossary');
+    } finally {
+      (globalThis as any).fetch = origFetch;
+    }
+  }
+
+  {
+    const mixed: GlossaryEntry[] = [
+      { key: 'Core1', value: '核心一', tier: 'core' },
+      { key: 'Chunk1', value: '局部一', tier: 'chunk' },
+      { key: 'Core2', value: '核心二', tier: 'core' },
+      { key: 'Chunk2', value: '局部二', tier: 'chunk' },
+    ];
+    const ordered = orderGlossaryEntriesCoreFirst(mixed);
+    assert.deepEqual(
+      ordered.map((e) => e.key),
+      ['Core1', 'Core2', 'Chunk1', 'Chunk2']
+    );
+
+    const merged = mergeGlossaryEntries(ordered, [
+      { key: 'Core3', value: '核心三', tier: 'core' },
+      { key: 'Chunk3', value: '局部三', tier: 'chunk' },
+    ]);
+    assert.deepEqual(
+      merged.map((e) => e.key),
+      ['Core1', 'Core2', 'Core3', 'Chunk1', 'Chunk2', 'Chunk3']
+    );
+    console.log('  [PASS] orderGlossaryEntriesCoreFirst & mergeGlossaryEntries enforce core-first append-only order');
+  }
+
+  {
+    const origFetch = globalThis.fetch;
+    const sentBodies: any[] = [];
+    let reqCount = 0;
+
+    (globalThis as any).fetch = async (_url: any, init: any) => {
+      const parsed = JSON.parse(String(init.body));
+      sentBodies.push(parsed);
+      reqCount++;
+      if (reqCount === 1 && parsed.reasoning_effort === 'low') {
+        return {
+          ok: false,
+          status: 400,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          text: async () => JSON.stringify({ error: { message: 'Unknown parameter: reasoning_effort' } })
+        };
+      }
+      const userContent = parsed.messages?.find((m: any) => m.role === 'user')?.content || '';
+      const tag = userContent.includes('CHUNK_ZERO') ? '第零片' : '第一片';
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        text: async () =>
+          JSON.stringify({
+            choices: [{ message: { content: `<translation>[B1] ${tag}</translation><glossary></glossary>` } }]
+          })
+      };
+    };
+
+    try {
+      const cfg: AppConfig = {
+        apiKey: 'test-key',
+        baseUrl: 'https://mock.local/v1',
+        modelName: 'mock-model',
+        reasoningEffort: 'low',
+        sourceLanguage: 'English',
+        additionalContext: '',
+        enableProofreading: false,
+        useRecommendedPrompts: false,
+        smartSkip: true,
+        enableGlossary: false
+      };
+      const ai = new AiService(cfg);
+      const chunk0 = `${'A'.repeat(2500)} CHUNK_ZERO`;
+      const chunk1 = `${'B'.repeat(2500)} CHUNK_ONE`;
+      const res = await ai.translateContent(
+        `${chunk0}\n\n${chunk1}`,
+        'Chinese (Simplified)',
+        'System Base',
+        undefined,
+        ['第零片预置', ''],
+        [0, 1, 1]
+      );
+      assert.equal(sentBodies.length, 3);
+      assert.equal(sentBodies[0].reasoning_effort, 'low');
+      assert.equal(sentBodies[1].reasoning_effort, undefined);
+      assert.equal(sentBodies[2].reasoning_effort, undefined);
+      assert.equal(res.content, '第零片\n\n第一片');
+      console.log('  [PASS] AiService deduplicates overlapping retry indices & auto-downgrades rejected reasoning_effort');
+    } finally {
+      (globalThis as any).fetch = origFetch;
+    }
+  }
+
+  {
+    const origFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    const controller = new AbortController();
+
+    (globalThis as any).fetch = async (_url: any, init: any) => {
+      fetchCalls++;
+      return new Promise((_resolve, reject) => {
+        if (init?.signal?.aborted) {
+          const e = new Error('Aborted');
+          e.name = 'AbortError';
+          reject(e);
+          return;
+        }
+        init?.signal?.addEventListener('abort', () => {
+          const e = new Error('Aborted');
+          e.name = 'AbortError';
+          reject(e);
+        });
+      });
+    };
+
+    try {
+      const cfg: AppConfig = {
+        apiKey: 'test-key',
+        baseUrl: 'https://mock.local/v1',
+        modelName: 'mock-model',
+        sourceLanguage: 'English',
+        additionalContext: '',
+        enableProofreading: false,
+        useRecommendedPrompts: false,
+        smartSkip: true,
+        enableGlossary: false
+      };
+      const ai = new AiService(cfg, undefined, controller.signal);
+      setTimeout(() => controller.abort(), 20);
+      await assert.rejects(
+        () => ai.translateContent('Abort me immediately.', 'Chinese (Simplified)', 'System Base'),
+        (err: any) => err instanceof Error && err.message === 'PAUSE_SIGNAL'
+      );
+      assert.equal(fetchCalls, 1, 'Aborted request must not trigger retry');
+      console.log('  [PASS] AbortSignal cancels in-flight translation immediately without retry');
     } finally {
       (globalThis as any).fetch = origFetch;
     }
