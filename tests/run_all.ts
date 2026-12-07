@@ -12,6 +12,7 @@ const TESTS = [
   'tests/verify_glossary_consistency.ts',
   'tests/verify_glossary_order.ts',
   'tests/verify_glossary_sync.ts',
+  'tests/verify_glossary_tiered.ts',
   'tests/verify_heti_and_pseudo_headings.ts',
   'tests/verify_language_detection.ts',
   'tests/verify_math_svg.ts',

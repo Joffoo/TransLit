@@ -1,15 +1,39 @@
+export type GlossaryTier = 'core' | 'chunk';
+
 export interface GlossaryEntry {
   key: string;
   value: string;
+  tier?: GlossaryTier;
 }
 
-/**
- * Parses a glossary string into an ordered list of `{ key, value }` entries,
- * strictly preserving first-appearance line order (including numeric string keys
- * such as "1984" or "2001" that plain JS objects would hoist to the front).
- * If the exact same key appears more than once, its value is updated in-place
- * at its original position.
- */
+export const GLOSSARY_CACHE_ALPHA = 0.1;
+
+export function isGlossaryEntryCore(entry: Pick<GlossaryEntry, 'tier'>): boolean {
+  return entry.tier !== 'chunk';
+}
+
+export function hydrateGlossaryTiers(
+  entries: GlossaryEntry[],
+  referenceEntries: GlossaryEntry[]
+): GlossaryEntry[] {
+  if (!referenceEntries || referenceEntries.length === 0) {
+    return entries.map(e => ({ ...e }));
+  }
+  const tierByNormKey = new Map<string, GlossaryTier>();
+  for (const ref of referenceEntries) {
+    const norm = normalizeGlossaryKey(ref.key);
+    if (norm && ref.tier && !tierByNormKey.has(norm)) {
+      tierByNormKey.set(norm, ref.tier);
+    }
+  }
+  return entries.map(entry => {
+    if (entry.tier) return { ...entry };
+    const norm = normalizeGlossaryKey(entry.key);
+    const refTier = norm ? tierByNormKey.get(norm) : undefined;
+    return refTier ? { key: entry.key, value: entry.value, tier: refTier } : { key: entry.key, value: entry.value };
+  });
+}
+
 export const parseGlossaryEntries = (str: string): GlossaryEntry[] => {
   if (!str) return [];
   const lines = str.split('\n');
@@ -34,7 +58,6 @@ export const parseGlossaryEntries = (str: string): GlossaryEntry[] => {
       .trim();
     if (!line) return;
 
-    // 1. Legacy structural format compatibility: SOURCE: xxx | TARGET: yyy
     const structuralMatch = line.match(/SOURCE:\s*(.*?)\s*\|\s*TARGET:\s*(.*)/i);
     if (structuralMatch) {
         const key = structuralMatch[1].trim();
@@ -45,7 +68,6 @@ export const parseGlossaryEntries = (str: string): GlossaryEntry[] => {
         return;
     }
 
-    // 2. Primary compact format: Key=Value (also tolerate full-width ＝)
     const eqIndex = line.indexOf('=');
     if (eqIndex > 0) {
         const key = line.slice(0, eqIndex).trim();
@@ -66,7 +88,6 @@ export const parseGlossaryEntries = (str: string): GlossaryEntry[] => {
         return;
     }
 
-    // 3. Fallback to simple format: Key: Value
     const parts = line.split(':');
     if (parts.length >= 2) {
       const key = parts[0].trim();
@@ -131,10 +152,6 @@ export const parseGlossaryValue = (rawValue: string): string => {
   return rawValue ? rawValue.trim() : "";
 };
 
-/**
- * Append-only chronological merge of glossary entries (case- and width-insensitive
- * deduplication). Established entries in `base` never move, preserving Prefix Cache stability.
- */
 export function mergeGlossaryEntries(
   base: GlossaryEntry[],
   delta: GlossaryEntry[]
@@ -146,22 +163,19 @@ export function mergeGlossaryEntries(
     const lower = normalizeGlossaryKey(entry.key);
     if (!lower || seenLower.has(lower)) continue;
     seenLower.add(lower);
-    merged.push({ key: entry.key, value: entry.value });
+    merged.push({ key: entry.key, value: entry.value, ...(entry.tier ? { tier: entry.tier } : {}) });
   }
 
   for (const entry of delta) {
     const lower = normalizeGlossaryKey(entry.key);
     if (!lower || seenLower.has(lower)) continue;
     seenLower.add(lower);
-    merged.push({ key: entry.key, value: entry.value });
+    merged.push({ key: entry.key, value: entry.value, ...(entry.tier ? { tier: entry.tier } : {}) });
   }
 
   return merged;
 }
 
-/**
- * Append-only chronological merge of two serialized glossary strings.
- */
 export function mergeGlossaryStrings(base: string, delta: string): string {
   return glossaryEntriesToOutputStr(
     mergeGlossaryEntries(parseGlossaryEntries(base), parseGlossaryEntries(delta))
@@ -170,9 +184,7 @@ export function mergeGlossaryStrings(base: string, delta: string): string {
 
 function stripOptimizerKeyDecorations(rawKey: string): string {
   let cleaned = rawKey.trim();
-  // Strip leading Markdown bullets / numbered list markers (e.g. "- ", "* ", "• ", "1. ", "2) ", "3、")
   cleaned = cleaned.replace(/^(?:[-*•·+]\s+|\d+[.)、]\s+)/, '').trim();
-  // Iteratively unwrap surrounding Markdown emphasis, inline code, or quote wrappers
   for (let pass = 0; pass < 4; pass++) {
     const prev = cleaned;
     cleaned = cleaned
@@ -200,7 +212,6 @@ function extractOptimizerCandidateKeys(optimizedText: string): string[] {
     const line = rawLine.trim();
     if (!line || /^```/.test(line)) continue;
 
-    // 1. Legacy structural format: SOURCE: xxx | TARGET: yyy
     const structuralMatch = line.match(/SOURCE:\s*(.*?)\s*\|\s*TARGET:\s*(.*)/i);
     if (structuralMatch) {
       const k = structuralMatch[1].trim();
@@ -209,7 +220,6 @@ function extractOptimizerCandidateKeys(optimizedText: string): string[] {
       continue;
     }
 
-    // 2. Primary compact format: Key=Value or Key＝Value
     const eqIndex = line.indexOf('=');
     if (eqIndex > 0) {
       const k = line.slice(0, eqIndex).trim();
@@ -225,7 +235,6 @@ function extractOptimizerCandidateKeys(optimizedText: string): string[] {
       continue;
     }
 
-    // 3. Arrow separator tolerance: Key -> Value / Key → Value
     const arrowMatch = line.match(/^(.+?)\s*(?:->|→)\s*(.+)$/);
     if (arrowMatch) {
       const k = arrowMatch[1].trim();
@@ -234,7 +243,6 @@ function extractOptimizerCandidateKeys(optimizedText: string): string[] {
       continue;
     }
 
-    // 4. Colon separator tolerance: Key: Value / Key：Value
     const colonMatch = line.match(/^([^:：]+)[:：](.+)$/);
     if (colonMatch) {
       const k = colonMatch[1].trim();
@@ -247,15 +255,6 @@ function extractOptimizerCandidateKeys(optimizedText: string): string[] {
   return keys;
 }
 
-/**
- * Reconciles AI smart-cleanup/deduplication output against the pre-optimization
- * chronological glossary:
- * 1. Deduplicates case/width variants to the earliest occurrence in `originalEntries`.
- * 2. Restores original key casing, translation, and gender tags (filter/dedupe only).
- * 3. Deterministically enforces the original chronological first-appearance order
- *    regardless of whether the LLM reordered, bulleted, or grouped its output.
- * 4. Drops non-glossary commentary or hallucinated entries not present in `originalEntries`.
- */
 export function reconcileOptimizedGlossary(
   originalEntries: GlossaryEntry[],
   optimizedText: string
@@ -291,7 +290,7 @@ export function reconcileOptimizedGlossary(
     selectedNormKeys.add(matchedNormKey);
     kept.push({
       index: orig.index,
-      entry: { key: orig.entry.key, value: orig.entry.value }
+      entry: { key: orig.entry.key, value: orig.entry.value, ...(orig.entry.tier ? { tier: orig.entry.tier } : {}) }
     });
   }
 
@@ -299,13 +298,6 @@ export function reconcileOptimizedGlossary(
   return kept.map(item => item.entry);
 }
 
-/**
- * Recovers chronological first-appearance order for a legacy unordered glossary
- * (e.g. loaded from an older IndexedDB session without explicit sequence numbers)
- * using persisted chapter `chunkGlossaries` and `glossary` snapshots in chapter order.
- * Terms not found in chapter snapshots (e.g. manually added terms) are appended at
- * the end preserving their existing relative order.
- */
 export function recoverGlossaryOrderFromChapters(
   entries: GlossaryEntry[],
   chapters: Array<{ index?: number; chunkGlossaries?: string[]; glossary?: string }>
@@ -345,7 +337,7 @@ export function recoverGlossaryOrderFromChapters(
 
   return entries
     .map((entry, idx) => ({
-      entry: { key: entry.key, value: entry.value },
+      entry: { key: entry.key, value: entry.value, ...(entry.tier ? { tier: entry.tier } : {}) },
       rank: rankByNormKey.get(normalizeGlossaryKey(entry.key)),
       idx
     }))
@@ -361,27 +353,27 @@ export function recoverGlossaryOrderFromChapters(
 }
 
 const GENERIC_COMPONENT_WORDS = new Set([
-  'about', 'administration', 'after', 'against', 'agency', 'alliance', 'american',
-  'army', 'association', 'authority', 'back', 'bank', 'before', 'between', 'black',
+  'about', 'act', 'administration', 'after', 'against', 'agency', 'algorithm', 'alliance', 'american',
+  'army', 'association', 'authority', 'award', 'back', 'bank', 'before', 'between', 'black',
   'blade', 'blood', 'board', 'book', 'british', 'bureau', 'case', 'center', 'centre',
   'chapter', 'church', 'city', 'clan', 'code', 'college', 'commission', 'committee',
-  'company', 'corporation', 'council', 'court', 'crown', 'dark', 'dawn', 'department',
-  'division', 'during', 'east', 'economic', 'economics', 'edition', 'european',
+  'company', 'conjecture', 'corporation', 'council', 'court', 'crown', 'dark', 'dawn', 'department',
+  'division', 'during', 'east', 'economic', 'economics', 'edition', 'effect', 'equation', 'european',
   'exchange', 'federal', 'federation', 'figure', 'fire', 'first', 'force', 'forest',
-  'form', 'foundation', 'free', 'from', 'fund', 'gate', 'global', 'good', 'great',
+  'form', 'formula', 'foundation', 'free', 'from', 'fund', 'gate', 'global', 'good', 'great',
   'group', 'guild', 'hall', 'hand', 'head', 'health', 'heart', 'high', 'history',
-  'home', 'house', 'human', 'index', 'institute', 'international', 'into', 'island',
-  'journal', 'king', 'lady', 'lake', 'land', 'last', 'laws', 'left', 'life', 'light',
-  'line', 'little', 'long', 'lord', 'mark', 'market', 'markets', 'medical', 'mind',
+  'home', 'house', 'human', 'hypothesis', 'index', 'institute', 'international', 'into', 'island',
+  'journal', 'king', 'lady', 'lake', 'land', 'last', 'law', 'laws', 'left', 'life', 'light',
+  'line', 'little', 'long', 'lord', 'mark', 'market', 'markets', 'medal', 'medical', 'method', 'mind',
   'ministry', 'model', 'modern', 'moon', 'moral', 'mountain', 'name', 'national',
   'network', 'night', 'north', 'note', 'notes', 'office', 'order', 'organisation',
-  'organization', 'over', 'page', 'pages', 'paper', 'part', 'party', 'place', 'plan',
-  'point', 'policy', 'post', 'power', 'press', 'program', 'programme', 'project',
+  'organization', 'over', 'page', 'pages', 'paper', 'paradox', 'part', 'party', 'place', 'plan',
+  'point', 'policy', 'post', 'power', 'press', 'principle', 'prize', 'problem', 'program', 'programme', 'project',
   'public', 'queen', 'real', 'report', 'research', 'revenue', 'review', 'right',
   'ring', 'river', 'road', 'room', 'rule', 'school', 'science', 'sciences', 'section',
   'series', 'service', 'services', 'side', 'social', 'society', 'soul', 'south',
   'standard', 'star', 'state', 'states', 'stone', 'studies', 'study', 'sword',
-  'system', 'table', 'temple', 'that', 'theory', 'this', 'through', 'time', 'times',
+  'system', 'table', 'temple', 'that', 'theorem', 'theory', 'this', 'through', 'time', 'times',
   'tower', 'town', 'true', 'type', 'under', 'union', 'united', 'university', 'valley',
   'view', 'volume', 'ward', 'water', 'west', 'white', 'wind', 'with', 'without',
   'word', 'work', 'world', 'year',
@@ -393,11 +385,6 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Normalizes full-width ASCII characters (U+FF01..U+FF5E, e.g. "ＡＩ", "ＳＦ", "ｗｅｂ"),
- * full-width spaces (U+3000), and curly apostrophes into standard half-width ASCII while
- * preserving letter case.
- */
 export function normalizeTextForGlossarySearch(text: string): string {
   if (!text) return '';
   if (!/[\uFF01-\uFF5E\u3000\u2018\u2019]/.test(text)) {
@@ -409,18 +396,10 @@ export function normalizeTextForGlossarySearch(text: string): string {
     .replace(/[\u2018\u2019]/g, "'");
 }
 
-/**
- * Canonical comparison key for glossary deduplication & lookup across width and case variants
- * (e.g. "ＡＩ" and "ai" map to the same canonical key "ai").
- */
 export function normalizeGlossaryKey(key: string): string {
   return normalizeTextForGlossarySearch(key).trim().toLowerCase();
 }
 
-/**
- * Generates lightweight morphological variants for a lowercased English word
- * (plurals, -ies/-y, -ves/-f(e), -ed/-ing) without heavy NLP dependencies.
- */
 export function generateEnglishSearchForms(lowerWord: string): string[] {
   const forms = new Set<string>([lowerWord]);
   const len = lowerWord.length;
@@ -429,7 +408,6 @@ export function generateEnglishSearchForms(lowerWord: string): string[] {
     return Array.from(forms);
   }
 
-  // Inflected -> base / sibling forms
   if (lowerWord.endsWith('ies') && len > 4) {
     const stem = lowerWord.slice(0, -3);
     forms.add(`${stem}y`);
@@ -461,7 +439,6 @@ export function generateEnglishSearchForms(lowerWord: string): string[] {
     }
   }
 
-  // Base -> common inflected forms
   if (lowerWord.endsWith('y') && len >= 4 && !/[aeiou]y$/.test(lowerWord)) {
     forms.add(`${lowerWord.slice(0, -1)}ies`);
   } else if (lowerWord.endsWith('fe') && len >= 4) {
@@ -473,11 +450,6 @@ export function generateEnglishSearchForms(lowerWord: string): string[] {
   return Array.from(forms);
 }
 
-/**
- * Checks if a lowercased term appears in pre-lowercased posterior text.
- * Short ASCII terms (<= 5 chars) use word-boundary matching to avoid
- * substring false positives (e.g. "art" matching "start").
- */
 function hasTermInLowerText(lowerTerm: string, normalizedLowerText: string): boolean {
   if (!lowerTerm || !normalizedLowerText) return false;
 
@@ -515,12 +487,6 @@ function isAllLowercaseAsciiTerm(normKey: string): boolean {
   );
 }
 
-/**
- * Generates morphological variants for a lowercased single word, hyphenated compound,
- * or multi-word ASCII phrase by varying the final alphabetic segment
- * (e.g. "black markets" -> ["black markets", "black market"],
- * "trade-offs" -> ["trade-offs", "trade-off"]).
- */
 function generatePhraseSearchForms(lowerPhrase: string): string[] {
   const trimmed = lowerPhrase.trim();
   if (!trimmed) return [];
@@ -536,12 +502,6 @@ function generatePhraseSearchForms(lowerPhrase: string): string[] {
   return Array.from(new Set(tailForms.map((f) => `${prefix}${f}`)));
 }
 
-/**
- * Returns true if `normKey` is a pure ASCII term containing uppercase letters only
- * in simple Title-Case word-initial positions (including hyphenated compounds like
- * "Self-Interest" or "Peer-to-Peer"), excluding acronyms ("IVF", "AI", "PNAS")
- * and mixed-case brands/surnames ("iPhone", "McDonald", "X-Ray", "AI-Powered").
- */
 function isSimpleTitleCaseAsciiTerm(normKey: string): boolean {
   const trimmed = normKey.trim();
   if (!trimmed || !ASCII_TERM_RE.test(trimmed) || !/[A-Z]/.test(trimmed)) {
@@ -556,7 +516,6 @@ function isSimpleTitleCaseAsciiTerm(normKey: string): boolean {
     if (subParts.length === 0) return false;
     for (const part of subParts) {
       if (!/[A-Z]/.test(part)) continue;
-      // Any segment with 2+ uppercase letters, single-letter uppercase ("X-Ray"), or internal uppercase ("iPhone", "McDonald") is proper/technical
       if (!/^[A-Z][a-z]+$/.test(part)) {
         return false;
       }
@@ -585,7 +544,6 @@ function isTitleCaseHeadingLine(line: string): boolean {
     if (TITLE_CASE_MINOR_WORDS.has(lower)) {
       continue;
     }
-    // Found a lowercase non-stopword content word -> ordinary prose, not a Title-Case heading
     return false;
   }
   return capCount >= 2;
@@ -649,8 +607,6 @@ function hasMidSentenceCapitalizedOccurrence(
 
   for (const raw of rawTexts) {
     if (!raw) continue;
-    // Ignore Markdown headings and standalone Title-Case heading lines
-    // (often Title-Cased regardless of whether words are common nouns)
     const bodyText = raw
       .split('\n')
       .map((line) => (/^#{1,6}\s+/.test(line) || isTitleCaseHeadingLine(line) ? '' : line))
@@ -661,23 +617,19 @@ function hasMidSentenceCapitalizedOccurrence(
       const idx = match.index;
       const prefix = bodyText.slice(Math.max(0, idx - 28), idx);
 
-      // Line / paragraph start
       const lastNewline = prefix.lastIndexOf('\n');
       if (lastNewline >= 0) {
         const afterNl = prefix.slice(lastNewline + 1);
         if (/^[\s"'“‘(\[•·*-]*$/.test(afterNl)) continue;
       }
 
-      // Direct-speech opening quote (e.g. `He said, "Heroin...`)
       if (/[,:]\s*["'“‘]+$/.test(prefix)) continue;
 
       const before = prefix.replace(/[\s"'“‘”’(\[—–-]+$/, '');
       if (!before) continue;
 
-      // Reject ALL-CAPS preceding words (e.g. `PROTECTION FROM HARM`)
       if (/[A-Z]{2,}$/.test(before)) continue;
 
-      // Reject sentence-initial positions (except after known honorifics like "Dr. Kahneman")
       if (/[.!?。！？:：]$/.test(before)) {
         if (HONORIFIC_PREFIX_RE.test(before)) {
           return true;
@@ -685,7 +637,6 @@ function hasMidSentenceCapitalizedOccurrence(
         continue;
       }
 
-      // Accept genuine mid-sentence context: after lowercase word, single-letter "A"/"I", digit, or CJK
       if (
         /[a-z][,;\)\]]*$/.test(before) ||
         /(?:^|[\s"'“‘(\[])[AI]$/.test(before) ||
@@ -699,11 +650,6 @@ function hasMidSentenceCapitalizedOccurrence(
   return false;
 }
 
-/**
- * Detects when an LLM artificially capitalized an ordinary lowercase word/phrase
- * (e.g. "Heroin", "Tradeoffs", "Cake", "Black Market", "Self-Interest") by checking
- * whether it appears in lowercase in the book corpus while never appearing capitalized mid-sentence.
- */
 function isDemotedToLowercaseByCorpusCasing(normKey: string, corpusRawTexts: string[]): boolean {
   if (corpusRawTexts.length === 0 || !isSimpleTitleCaseAsciiTerm(normKey)) {
     return false;
@@ -745,7 +691,6 @@ function extractDistinctiveCapitalizedComponents(normKey: string): {
     return { baseWithoutSuffix: null, firstLastPhrase: null, components: [] };
   }
 
-  // Strip trailing generational/degree suffixes (e.g. "Martin Luther King Jr.", "Alvin E. Roth, PhD")
   let trimmedWords = rawWords;
   let baseWithoutSuffix: string | null = null;
   while (trimmedWords.length >= 3 && NAME_SUFFIX_RE.test(trimmedWords[trimmedWords.length - 1])) {
@@ -757,7 +702,6 @@ function extractDistinctiveCapitalizedComponents(normKey: string): {
     return { baseWithoutSuffix, firstLastPhrase: null, components: [] };
   }
 
-  // Strip leading English article ("The Dark Forest" -> ["Dark", "Forest"])
   const leadingLower = trimmedWords[0].toLowerCase();
   const contentWords =
     trimmedWords.length === 3 && (leadingLower === 'the' || leadingLower === 'a' || leadingLower === 'an')
@@ -771,9 +715,6 @@ function extractDistinctiveCapitalizedComponents(normKey: string): {
     ? `${contentWords[0]} ${contentWords[2]}`.toLowerCase()
     : null;
 
-  // For 3-word all-capitalized names (e.g. "Alan Page Fiske", "Alvin E. Roth"),
-  // never fall back to the middle name ("Page") or standalone first name ("Alan");
-  // allow only the surname (last word) plus the contiguous "First Last" form.
   const candidateWords = isThreeWordAllCapName
     ? [contentWords[2]]
     : contentWords.filter((w) => /^[A-Z]/.test(w));
@@ -810,7 +751,6 @@ function extractPhraseAcronym(normKey: string): string | null {
     .map((w) => w.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, ''))
     .filter(Boolean);
 
-  // Strip trailing generational/degree suffixes so "John F. Kennedy Jr." -> "JFK"
   while (words.length >= 3 && NAME_SUFFIX_RE.test(words[words.length - 1])) {
     words = words.slice(0, -1);
   }
@@ -842,7 +782,6 @@ function hasAcronymInTargets(
       while ((match = upperRe.exec(target)) !== null) {
         const before = target.slice(Math.max(0, match.index - 16), match.index);
         const after = target.slice(match.index + match[0].length, match.index + match[0].length + 16);
-        // Reject matches sitting inside an ALL-CAPS heading run (e.g. "PART II: WHO WE ARE")
         const precededByAllCapsWord = /[A-Z]{2,}\s+$/.test(before);
         const followedByAllCapsWord = /^\s+[A-Z]{2,}/.test(after);
         if (precededByAllCapsWord || followedByAllCapsWord) {
@@ -857,10 +796,17 @@ function hasAcronymInTargets(
   return lowerTargets.some((target) => target && lowerRe.test(target));
 }
 
+export interface PosteriorChunkInput {
+  chapterIndex: number;
+  text: string;
+}
+
 export interface PosteriorSearchInput {
   lowerTexts: string[];
   rawTexts?: string[];
   sourceText?: string;
+  posteriorChunks?: PosteriorChunkInput[];
+  alpha?: number;
 }
 
 export interface FilterDeltaOptions {
@@ -872,38 +818,190 @@ export interface FilterDeltaResult {
   filteredText: string;
   originalCount: number;
   filteredCount: number;
+  keptEntries?: GlossaryEntry[];
+  coreCount?: number;
+  chunkCount?: number;
 }
 
-/**
- * Filters candidate terms in deltaGlossary by searching posterior text.
- * 1. Normalizes full-width ASCII <-> half-width ASCII (e.g. "ＡＩ" <-> "AI") and
- *    case-insensitively strips out terms already present in currentGlossary.
- * 2. If posterior text is empty (e.g. final chapter), keeps all new candidates.
- * 3. Applies tiered thresholds & case-aware multi-word matching:
- *    - All-lowercase ASCII common terms (and LLM-capitalized ordinary words when casing
- *      verification is active via `sourceText` or `verifyCasing`) must appear >= 3 times
- *      in posterior text.
- *    - Capitalized proper nouns / acronyms / non-ASCII terms require >= 1 match.
- *    - 2–3 word capitalized entities may match via distinctive capitalized component words
- *      matched case-sensitively (with 3-word person names skipping middle/first names and
- *      allowing "First Last" or surname); 4+ word titles/journals require full phrase match
- *      or uppercase derived acronym (e.g. PNAS).
- */
+export interface ChunkGlossaryMatch {
+  entry: GlossaryEntry;
+  sourceHits: number;
+  matchType: 'exact' | 'acronym' | 'surname';
+}
+
+export interface SilentDriftAlert {
+  key: string;
+  expectedTarget: string;
+  sourceHits: number;
+  matchType: 'exact' | 'acronym';
+}
+
+function extractTightSurnameForMatch(normKey: string): string | null {
+  let words = normKey
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^A-Za-z0-9]+|(?:'s|[^A-Za-z0-9]+)$/g, ''))
+    .filter(Boolean);
+
+  while (words.length >= 3 && NAME_SUFFIX_RE.test(words[words.length - 1])) {
+    words = words.slice(0, -1);
+  }
+  if (words.length >= 3 && /^(?:the|a|an)$/i.test(words[0])) {
+    words = words.slice(1);
+  }
+  if (words.length < 2 || words.length > 3) return null;
+  if (!words.every((w) => /^[A-Z][A-Za-z'-]*[a-z]$/.test(w))) return null;
+
+  const surname = words[words.length - 1];
+  if (surname.length < 5 || GENERIC_COMPONENT_WORDS.has(surname.toLowerCase())) {
+    return null;
+  }
+  return surname;
+}
+
+export function matchGlossaryEntriesForChunk(
+  chunkRawText: string,
+  entries: GlossaryEntry[]
+): ChunkGlossaryMatch[] {
+  if (!chunkRawText || !entries || entries.length === 0) return [];
+  const normRaw = normalizeTextForGlossarySearch(chunkRawText);
+  const normLower = normRaw.toLowerCase();
+  const matched: ChunkGlossaryMatch[] = [];
+
+  for (const entry of entries) {
+    const key = normalizeTextForGlossarySearch(entry.key).trim();
+    if (!key) continue;
+    const lowerKey = key.toLowerCase();
+    const isAscii = ASCII_TERM_RE.test(key);
+    let sourceHits = 0;
+    let matchType: ChunkGlossaryMatch['matchType'] | null = null;
+
+    if (!isAscii) {
+      let pos = 0;
+      while ((pos = normRaw.indexOf(key, pos)) !== -1) {
+        sourceHits++;
+        pos += key.length;
+      }
+      if (sourceHits > 0) matchType = 'exact';
+    } else if (/^[A-Z0-9]{2,8}$/.test(key)) {
+      const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(key)}(?:'s|s)?(?![A-Za-z0-9])`, 'g');
+      const m = normRaw.match(re);
+      if (m) {
+        sourceHits = m.length;
+        matchType = 'acronym';
+      }
+    } else if (key.length <= 5 && /^[A-Z]/.test(key)) {
+      const baseForms = /^[a-z]+$/.test(lowerKey) ? generateEnglishSearchForms(lowerKey) : [lowerKey];
+      const capForms = Array.from(
+        new Set([key, ...baseForms.map((f) => f[0].toUpperCase() + f.slice(1))])
+      ).sort((a, b) => b.length - a.length);
+      const pattern = capForms.map(escapeRegExp).join('|');
+      const re = new RegExp(`(?<![A-Za-z0-9])(?:${pattern})(?:'s|s|es)?(?![A-Za-z0-9])`, 'g');
+      const m = normRaw.match(re);
+      if (m) {
+        sourceHits = m.length;
+        matchType = 'exact';
+      }
+    } else {
+      const forms = generatePhraseSearchForms(lowerKey).sort((a, b) => b.length - a.length);
+      const pattern = forms.map(escapeRegExp).join('|');
+      const endsWithAsciiLetters = forms.every((f) => /[a-z]$/.test(f));
+      const suffix = endsWithAsciiLetters ? "(?:'s|s|es)?" : '';
+      const re = new RegExp(`(?<![a-z0-9])(?:${pattern})${suffix}(?![a-z0-9])`, 'g');
+      const m = normLower.match(re);
+      if (m) {
+        sourceHits = m.length;
+        matchType = 'exact';
+      }
+    }
+
+    if (sourceHits === 0 && isAscii) {
+      const words = key.split(/\s+/).filter(Boolean);
+      if (words.length >= 3) {
+        const acronym = extractPhraseAcronym(key);
+        if (acronym && hasAcronymInTargets(acronym, [normRaw], [normLower])) {
+          const acRe = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(acronym)}(?![A-Za-z0-9])`, 'g');
+          const m = normRaw.match(acRe);
+          sourceHits = m ? m.length : 1;
+          matchType = 'acronym';
+        }
+      }
+    }
+
+    if (sourceHits === 0 && isAscii) {
+      const surname = extractTightSurnameForMatch(key);
+      if (surname) {
+        const surnameRe = new RegExp(
+          `(?<![A-Za-z0-9])${escapeRegExp(surname)}(?:'s)?(?![A-Za-z0-9])(?![ \\t]+[A-Z][a-z])`,
+          'g'
+        );
+        const m = normRaw.match(surnameRe);
+        if (m) {
+          sourceHits = m.length;
+          matchType = 'surname';
+        }
+      }
+    }
+
+    if (sourceHits > 0 && matchType) {
+      matched.push({ entry, sourceHits, matchType });
+    }
+  }
+
+  return matched;
+}
+
+export function auditChunkSilentDrift(
+  translatedText: string,
+  chunkFootnotes: Record<string, string> | undefined,
+  matchedEntries: ChunkGlossaryMatch[]
+): SilentDriftAlert[] {
+  if (!translatedText || !matchedEntries || matchedEntries.length === 0) return [];
+  const combined = [translatedText, ...Object.values(chunkFootnotes || {})].join('\n');
+  const combinedLower = combined.toLowerCase();
+  const alerts: SilentDriftAlert[] = [];
+
+  for (const m of matchedEntries) {
+    if (m.matchType !== 'exact' && m.matchType !== 'acronym') continue;
+    const expectedTarget = stripTrailingParenNote(m.entry.value);
+    if (!expectedTarget || expectedTarget.length < 2) continue;
+    if (expectedTarget.toLowerCase() === m.entry.key.trim().toLowerCase()) continue;
+
+    const isAsciiTarget = ASCII_TERM_RE.test(expectedTarget);
+    const found = isAsciiTarget
+      ? combinedLower.includes(expectedTarget.toLowerCase())
+      : combined.includes(expectedTarget);
+
+    if (!found) {
+      alerts.push({
+        key: m.entry.key,
+        expectedTarget,
+        sourceHits: m.sourceHits,
+        matchType: m.matchType
+      });
+    }
+  }
+
+  return alerts;
+}
+
 export function filterGlossaryDeltaByPosterior(
   deltaGlossaryText: string,
   currentGlossaryText: string,
   posteriorTextOrPrecomputed: string | PosteriorSearchInput,
   options?: FilterDeltaOptions
 ): FilterDeltaResult {
-  if (!deltaGlossaryText) return { filteredText: "", originalCount: 0, filteredCount: 0 };
+  if (!deltaGlossaryText) {
+    return { filteredText: "", originalCount: 0, filteredCount: 0, keptEntries: [], coreCount: 0, chunkCount: 0 };
+  }
 
   const deltaEntries = parseGlossaryEntries(deltaGlossaryText);
   const currentEntries = parseGlossaryEntries(currentGlossaryText);
 
   const originalCount = deltaEntries.length;
-  if (originalCount === 0) return { filteredText: "", originalCount: 0, filteredCount: 0 };
+  if (originalCount === 0) {
+    return { filteredText: "", originalCount: 0, filteredCount: 0, keptEntries: [], coreCount: 0, chunkCount: 0 };
+  }
 
-  // 1. Case-insensitive & width-normalized deduplication against currentGlossary and within deltaEntries
   const seenLowerKeys = new Set(currentEntries.map((e) => normalizeGlossaryKey(e.key)));
   const newCandidates: GlossaryEntry[] = [];
   for (const entry of deltaEntries) {
@@ -914,16 +1012,21 @@ export function filterGlossaryDeltaByPosterior(
     }
   }
 
-  // 2. Normalize posterior search targets (preserving case when rawTexts/string is available)
   let lowerTargets: string[];
   let rawTargets: string[] | undefined;
   let sourceText: string | undefined = options?.sourceText;
+  let posteriorChunks: PosteriorChunkInput[] | undefined;
+  let alpha = GLOSSARY_CACHE_ALPHA;
 
   if (typeof posteriorTextOrPrecomputed === 'string') {
     const normRaw = normalizeTextForGlossarySearch(posteriorTextOrPrecomputed).trim();
     rawTargets = normRaw ? [normRaw] : [];
     lowerTargets = normRaw ? [normRaw.toLowerCase()] : [];
   } else {
+    posteriorChunks = posteriorTextOrPrecomputed.posteriorChunks;
+    if (typeof posteriorTextOrPrecomputed.alpha === 'number' && Number.isFinite(posteriorTextOrPrecomputed.alpha)) {
+      alpha = posteriorTextOrPrecomputed.alpha;
+    }
     lowerTargets = posteriorTextOrPrecomputed.lowerTexts
       .map((t) => normalizeTextForGlossarySearch(t).trim().toLowerCase())
       .filter(Boolean);
@@ -932,16 +1035,28 @@ export function filterGlossaryDeltaByPosterior(
         .map((t) => normalizeTextForGlossarySearch(t).trim())
         .filter(Boolean);
     }
+    if (posteriorChunks && posteriorChunks.length > 0) {
+      const normalizedChunks = posteriorChunks
+        .map((pc) => normalizeTextForGlossarySearch(pc.text).trim())
+        .filter(Boolean);
+      const chunkLowerTexts = normalizedChunks.map((t) => t.toLowerCase());
+      rawTargets = rawTargets && rawTargets.length > 0 ? [...rawTargets, ...normalizedChunks] : normalizedChunks;
+      lowerTargets = lowerTargets.length > 0 ? [...lowerTargets, ...chunkLowerTexts] : chunkLowerTexts;
+    }
     if (sourceText === undefined) {
       sourceText = posteriorTextOrPrecomputed.sourceText;
     }
   }
 
   if (lowerTargets.length === 0) {
+    const fallbackEntries: GlossaryEntry[] = newCandidates.map((e) => ({ ...e, tier: 'core' as const }));
     return {
-      filteredText: glossaryEntriesToOutputStr(newCandidates),
+      filteredText: glossaryEntriesToOutputStr(fallbackEntries),
       originalCount,
-      filteredCount: newCandidates.length
+      filteredCount: fallbackEntries.length,
+      keptEntries: fallbackEntries,
+      coreCount: fallbackEntries.length,
+      chunkCount: 0
     };
   }
 
@@ -953,7 +1068,6 @@ export function filterGlossaryDeltaByPosterior(
       ].filter(Boolean)
     : [];
 
-  // 3. Match each candidate against posterior text slices with tiered thresholds
   const keptEntries: GlossaryEntry[] = [];
   const matchesAnyTarget = (term: string) =>
     lowerTargets.some((target) => hasTermInLowerText(term, target));
@@ -982,7 +1096,6 @@ export function filterGlossaryDeltaByPosterior(
       continue;
     }
 
-    // Morphological variants for single ASCII words and multi-word ASCII phrases (e.g. "Black Markets" -> "black market")
     if (ASCII_TERM_RE.test(lowerKey)) {
       const variants = generatePhraseSearchForms(lowerKey).filter((v) => v !== lowerKey);
       if (variants.some((v) => matchesAnyTarget(v))) {
@@ -991,8 +1104,6 @@ export function filterGlossaryDeltaByPosterior(
       }
     }
 
-    // 2–3 word capitalized entities (plus 4-word names with suffixes like "Jr." / "PhD"):
-    // allow suffixless full name, "First Last" (for 3-word names), or case-sensitive distinctive component
     if (words.length >= 2 && words.length <= 4) {
       const { baseWithoutSuffix, firstLastPhrase, components } =
         extractDistinctiveCapitalizedComponents(normKey);
@@ -1015,7 +1126,6 @@ export function filterGlossaryDeltaByPosterior(
       }
     }
 
-    // 3+ word capitalized organizations / titles / journals: allow case-sensitive derived acronym (e.g. WHO, IMF, FDA, PNAS, JFK)
     if (words.length >= 3) {
       const acronym = extractPhraseAcronym(normKey);
       if (acronym && hasAcronymInTargets(acronym, rawTargets, lowerTargets)) {
@@ -1025,10 +1135,38 @@ export function filterGlossaryDeltaByPosterior(
     }
   }
 
+  let coreCount = 0;
+  let chunkCount = 0;
+  const tieredEntries: GlossaryEntry[] = keptEntries.map((entry) => {
+    if (!posteriorChunks || posteriorChunks.length === 0) {
+      coreCount++;
+      return { key: entry.key, value: entry.value, tier: 'core' as const };
+    }
+    const R = posteriorChunks.length;
+    let k = 0;
+    const hitChapters = new Set<number>();
+    for (const pc of posteriorChunks) {
+      if (matchGlossaryEntriesForChunk(pc.text, [entry]).length > 0) {
+        k++;
+        hitChapters.add(pc.chapterIndex);
+      }
+    }
+    const isCore = hitChapters.size >= 2 && k > 1 + alpha * Math.max(0, R - 1);
+    if (isCore) {
+      coreCount++;
+      return { key: entry.key, value: entry.value, tier: 'core' as const };
+    }
+    chunkCount++;
+    return { key: entry.key, value: entry.value, tier: 'chunk' as const };
+  });
+
   return {
-    filteredText: glossaryEntriesToOutputStr(keptEntries),
+    filteredText: glossaryEntriesToOutputStr(tieredEntries),
     originalCount,
-    filteredCount: keptEntries.length
+    filteredCount: tieredEntries.length,
+    keptEntries: tieredEntries,
+    coreCount,
+    chunkCount
   };
 }
 
@@ -1044,21 +1182,10 @@ export interface ReconcileDriftResult {
   fixes: GlossaryDriftFix[];
 }
 
-/**
- * Strips trailing parenthetical gender/identity notes like "(男)" or "（女）"
- * so comparisons and prose replacements use the pure translated term.
- */
 export function stripTrailingParenNote(val: string): string {
   return val.replace(/\s*[（(][^()（）]{1,12}[)）]\s*$/, '').trim();
 }
 
-/**
- * Detects terminology drift where deltaGlossary proposes a different translation
- * for a key already established in currentGlossary, and unifies occurrences in
- * the translated chunk (and optional footnotes) back to the established translation.
- * Also guards against untranslated ASCII glossary source-key leaks (e.g. "Ash" or
- * lowercase speaker label "ash：" when "Ash=阿什" is already established).
- */
 export function reconcileGlossaryDrift(
   translatedText: string,
   deltaGlossaryText: string,
@@ -1081,7 +1208,6 @@ export function reconcileGlossaryDrift(
   let fixedText = translatedText;
   const fixes: GlossaryDriftFix[] = [];
 
-  // Pass 1: Reconcile conflicting translations proposed in deltaGlossary
   if (deltaGlossaryText) {
     const deltaEntries = parseGlossaryEntries(deltaGlossaryText);
     for (const { key, value: rawNewVal } of deltaEntries) {
@@ -1092,7 +1218,6 @@ export function reconcileGlossaryDrift(
       const newVal = stripTrailingParenNote(rawNewVal);
       if (!oldVal || !newVal || oldVal === newVal) continue;
 
-      // Guard against single-character false replacements in prose
       if (newVal.length < 2) continue;
 
       let count = 0;
@@ -1121,7 +1246,6 @@ export function reconcileGlossaryDrift(
     }
   }
 
-  // Pass 2: Guard against untranslated ASCII source-key leaks for established glossary entries
   for (const { key: rawKey, value: rawEstablishedVal } of baseEntries) {
     const key = rawKey.trim();
     const establishedVal = stripTrailingParenNote(rawEstablishedVal);
@@ -1131,7 +1255,6 @@ export function reconcileGlossaryDrift(
 
     const lowerKey = key.toLowerCase();
     const lowerEst = establishedVal.toLowerCase();
-    // Skip pass-through terms (e.g. Waymo=Waymo) and self-containing glosses (e.g. LLM=大语言模型（LLM）)
     if (lowerKey === lowerEst || lowerEst.includes(lowerKey)) continue;
 
     let count = 0;
@@ -1168,11 +1291,6 @@ export interface TermChange {
   newTarget: string;
 }
 
-/**
- * Safely replaces a keyword in translated content while protecting markdown syntax,
- * code blocks, images, links, HTML tags, parenthetical English glosses after CJK text,
- * and footnote slots/definitions.
- */
 export function safeReplaceKeyword(
   content: string,
   oldWord: string,
@@ -1183,7 +1301,7 @@ export function safeReplaceKeyword(
     return { replacedText: content, count: 0 };
   }
   const protectedPattern =
-    /(```[\s\S]*?```|`[^`\n]+`|!\[[^\]]*\]\([^)]+\)|\]\([^)\s]+\)|<[^>]+>|\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\}|__FN_REF_[A-Za-z0-9_-]+__|\[\^[^\]]+\]|(?:\[|【)\s*FN_DEF[:：][\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|$)|(?<=[\u4e00-\u9fff])\s*[（(][A-Za-z0-9][A-Za-z0-9\s\-'.]{0,40}[)）])/g;
+    /(```[\s\S]*?```|`[^`\n]+`|!\[[^\]]*\]\([^)]+\)|\]\([^)\s]+\)|(?<=[\u4e00-\u9fff])(?:<\/(?:b|strong|i|em|span|u|mark)>|\s)*[（(][A-Za-z0-9][A-Za-z0-9\s\-'.]{0,40}[)）]|<[^>]+>|\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\}|__FN_REF_[A-Za-z0-9_-]+__|\[\^[^\]]+\]|(?:\[|【)\s*FN_DEF[:：][\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|$))/g;
 
   const trimmedOld = oldWord.trim();
   const isAsciiPhrase =
@@ -1227,10 +1345,6 @@ export function safeReplaceKeyword(
   return { replacedText: parts.join(''), count };
 }
 
-/**
- * Compares old and new glossary dictionaries and returns target-term changes
- * (with trailing gender notes stripped so prose replacements match actual text).
- */
 export function detectGlossaryChanges(
   oldMap: Record<string, string>,
   newMap: Record<string, string>
@@ -1261,10 +1375,6 @@ export function detectGlossaryChanges(
   return changes;
 }
 
-/**
- * Filters term changes for safe automatic retroactive cascading to prior chunks/chapters.
- * Prevents short-word false positives and self-containing nested replacements (e.g. LLM -> 大语言模型（LLM）).
- */
 export function filterSafeCascadeChanges(changes: TermChange[]): TermChange[] {
   return changes.filter(c => {
     const oldT = c.oldTarget.trim();
@@ -1279,10 +1389,6 @@ export function filterSafeCascadeChanges(changes: TermChange[]): TermChange[] {
   });
 }
 
-/**
- * Merges per-chunk delta glossary strings for a chapter into a single
- * deduplicated glossary string representing terms newly extracted in that chapter.
- */
 export function mergeChunkGlossaries(chunkGlossaries?: (string | undefined | null)[]): string {
   if (!chunkGlossaries || chunkGlossaries.length === 0) return '';
 

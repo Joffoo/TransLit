@@ -1,4 +1,3 @@
-
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import JSZip from 'jszip';
 import { 
@@ -51,6 +50,8 @@ import {
   filterSafeCascadeChanges,
   mergeChunkGlossaries,
   normalizeGlossaryKey,
+  isGlossaryEntryCore,
+  hydrateGlossaryTiers,
   TermChange
 } from './utils/glossaryUtils';
 import {
@@ -58,7 +59,8 @@ import {
   isChapterEffectivelySkippable,
   isChapterEffectivelyReference,
   isChapterNonTranslatable,
-  buildPosteriorTextForChapter
+  buildPosteriorTextForChapter,
+  buildPosteriorChunksForChapter
 } from './utils/chapterUtils';
 
 const EMPTY_TOKEN_STATS: TokenUsageStats = {
@@ -161,7 +163,6 @@ const App: React.FC = () => {
     setBookStyleRoles(roles);
   };
   
-  // Persist chapters and metadata across renders to allow resuming
   const chaptersRef = useRef<Chapter[]>([]);
   const coverPathRef = useRef<string | undefined>(undefined);
   const opfPathRef = useRef<string | undefined>(undefined);
@@ -199,7 +200,7 @@ const App: React.FC = () => {
     }
     return {
       entries: entries.map(e =>
-        e.key === pending.origKey ? { key: trimmedNew, value: e.value } : e
+        e.key === pending.origKey ? { ...e, key: trimmedNew } : e
       )
     };
   };
@@ -212,11 +213,14 @@ const App: React.FC = () => {
       const trimmedV = entry.value.trim();
       if (!trimmedK || (!trimmedV && trimmedK.startsWith('新词条_'))) continue;
       const existingIdx = indexByExactKey.get(trimmedK);
+      const nextEntry: GlossaryEntry = entry.tier
+        ? { key: trimmedK, value: trimmedV, tier: entry.tier }
+        : { key: trimmedK, value: trimmedV };
       if (existingIdx !== undefined) {
-        cleaned[existingIdx] = { key: trimmedK, value: trimmedV };
+        cleaned[existingIdx] = nextEntry;
       } else {
         indexByExactKey.set(trimmedK, cleaned.length);
-        cleaned.push({ key: trimmedK, value: trimmedV });
+        cleaned.push(nextEntry);
       }
     }
     return cleaned;
@@ -241,13 +245,11 @@ const App: React.FC = () => {
 
   const isWorking = [AppStatus.PARSING, AppStatus.TRANSLATING, AppStatus.PACKAGING].includes(status);
 
-  // Initialize Persistence
   useEffect(() => {
     const init = async () => {
       try {
         await persistenceService.current.init();
 
-        // Load API configuration cache from LocalStorage (with automatic legacy migration)
         const profileStore = loadApiProfileStore();
         const activeProfile = getActiveProfile(profileStore);
         const hasSavedProfilesStore = hasValidApiProfileStore();
@@ -268,16 +270,11 @@ const App: React.FC = () => {
         const session = await persistenceService.current.loadSession();
         
         if (session && session.fileName) {
-            // Found a previous session
             const savedChapters = await persistenceService.current.loadChapters();
             const savedLogs = await persistenceService.current.loadLogs();
             
-            // MEMORY OPTIMIZATION: Do NOT load images here. 
-            // We only need them for the final packaging step.
-            // const savedImages = await persistenceService.current.loadImages(); 
             
             if (savedChapters.length > 0) {
-                // Invalidate / refresh legacy Turndown-polluted payloads
                 let anyRefreshed = false;
                 const restoredCssProfiles =
                   session.cssContents && session.cssContents.length > 0
@@ -299,10 +296,8 @@ const App: React.FC = () => {
                     addLog("已自动净化历史缓存中残留的 Markdown 格式标记与图片标签。", "info");
                 }
 
-                // Restore data to refs
                 chaptersRef.current = savedChapters.sort((a, b) => a.index - b.index);
                 setChapters(chaptersRef.current); // Sync state
-                 // imagesRef.current = savedImages; // Don't load to RAM
                  coverPathRef.current = session.coverPath;
                  opfPathRef.current = session.opfPath;
                  opfDirRef.current = session.opfDir;
@@ -337,16 +332,13 @@ const App: React.FC = () => {
                          }
                        }
                      } catch {
-                       // Ignore legacy ZIP CSS recovery errors
                      }
                    }).catch(() => {});
                  }
                  
-                 // Restore footnote pool
                  footnotePoolRef.current = new FootnotePool();
                  footnotePoolRef.current.restoreFromChapters(chaptersRef.current);
                  
-                 // Restore glossary (preserving chronological order; migrate legacy unordered DB if needed)
                 const { entries: loadedEntries, isLegacyUnordered } =
                   await persistenceService.current.loadGlossaryEntriesWithMeta();
                 let restoredEntries = loadedEntries;
@@ -358,7 +350,6 @@ const App: React.FC = () => {
                 setGlossaryEntries(restoredEntries);
                 updateLiveGlossary(glossaryEntriesToOutputStr(restoredEntries));
                 
-                 // Restore UI state, merging with LocalStorage configurations
                 const mergedRestoredConfig = { ...session.config, ...localApiConfig };
                 lastSavedConfigJsonRef.current = JSON.stringify(mergedRestoredConfig);
                 setConfig(mergedRestoredConfig);
@@ -388,12 +379,9 @@ const App: React.FC = () => {
                 tokenStatsRef.current = restoredStats;
                 setTokenStats(restoredStats);
                 
-                // If it was in progress, set to ERROR/PAUSED state so user can resume
-                // If it was COMPLETED, restore that
                 if (session.status === AppStatus.COMPLETED) {
                      setStatus(AppStatus.COMPLETED);
                      addLog("已恢复上次已完成的翻译会话。点击「重新导出」可重新生成电子书。", "info");
-
 
                 } else if (session.status !== AppStatus.IDLE) {
                      setStatus(AppStatus.ERROR); // Use ERROR state to show "Resume" button
@@ -405,7 +393,6 @@ const App: React.FC = () => {
                 setCurrentFile(dummyFile);
             }
         } else {
-            // Apply local API configurations if no prior session exists
             setConfig(prev => {
               const merged = { ...prev, ...localApiConfig };
               lastSavedConfigJsonRef.current = JSON.stringify(merged);
@@ -420,7 +407,6 @@ const App: React.FC = () => {
     init();
   }, []);
 
-  // Debounced config persistence to IndexedDB session
   useEffect(() => {
     if (
       chaptersRef.current.length === 0 ||
@@ -440,7 +426,6 @@ const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [config, status, currentFile]);
 
-  // Recalculate progress when smartSkip setting changes
   useEffect(() => {
     if (chapters.length === 0 || status === AppStatus.PARSING || status === AppStatus.TRANSLATING) return;
     const doneCount = chapters.filter(
@@ -449,7 +434,6 @@ const App: React.FC = () => {
     updateProgress(Math.min(100, (doneCount / chapters.length) * 100));
   }, [config.smartSkip]);
 
-  // Close download dropdown when clicking outside
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (downloadDropdownRef.current && !downloadDropdownRef.current.contains(event.target as Node)) {
@@ -460,7 +444,6 @@ const App: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Auto dismiss export notification
   useEffect(() => {
     if (exportNotification?.type === 'success') {
       const timer = setTimeout(() => {
@@ -473,15 +456,13 @@ const App: React.FC = () => {
   const optimizeGlossary = async () => {
     if (isCleaningGlossaryRef.current) return;
 
-    // Respect unsaved UI edits (Bulk text or Table edits / pending key rename) if present;
-    // otherwise read fresh ordered entries from IndexedDB (including legacy v3 migration).
     let currentEntries: GlossaryEntry[];
     const pendingResolved = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
     if (pendingResolved.conflictKey) {
       addLog(`术语「${pendingResolved.conflictKey}」已存在，已取消覆盖。`, "error");
     }
     const uiEntries = isBulkEdit
-      ? parseGlossaryEntries(liveGlossaryRef.current)
+      ? hydrateGlossaryTiers(parseGlossaryEntries(liveGlossaryRef.current), glossaryEntries)
       : buildCleanedGlossaryEntries(pendingResolved.entries);
     const hasUnsavedUiEdits =
       glossaryEntriesToOutputStr(uiEntries) !==
@@ -586,7 +567,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Auto scroll logs
   useEffect(() => {
     if (isLogDrawerOpen && logsEndRef.current) {
       logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
@@ -598,7 +578,6 @@ const App: React.FC = () => {
     lastLogTimestampRef.current = timestamp;
     const newLog: ProcessingLog = { timestamp, message, type };
     setLogs(prev => [...prev, newLog]);
-    // Async save log
     persistenceService.current.saveLog(newLog).catch(e => console.error("Failed to save log", e));
   };
 
@@ -720,7 +699,6 @@ const App: React.FC = () => {
         return mergedRoles;
       }
     } catch {
-      // Keep local deterministic fallback roles silently
     } finally {
       isClassifyingStylesRef.current = false;
     }
@@ -730,7 +708,6 @@ const App: React.FC = () => {
 
   const handleFileSelect = async (file: File) => {
     try {
-        // Clear previous session
         await persistenceService.current.clearSession();
     } catch (e) {
         console.error("Failed to clear background session:", e);
@@ -748,7 +725,6 @@ const App: React.FC = () => {
     activeChunkIndexRef.current = 0;
     driftFixesRef.current = [];
     
-    // Clear persisted data for new file
     chaptersRef.current = [];
     setChapters([]);
     setPreviewChapter(null);
@@ -767,7 +743,6 @@ const App: React.FC = () => {
     setTokenStats(EMPTY_TOKEN_STATS);
     addLog(`Selected file: ${file.name}`, 'info');
 
-    // AUTO-PARSE EPUB IMMEDIATELY
     try {
         setStatus(AppStatus.PARSING);
         addLog("Parsing EPUB and converting XHTML to Markdown...", "process");
@@ -811,11 +786,9 @@ const App: React.FC = () => {
         coverPathRef.current = coverPath;
         footnotePoolRef.current = new FootnotePool();
 
-        // Persist initial data
         await persistenceService.current.saveChapters(extractedChapters);
         await persistenceService.current.saveImages(images);
         
-        // Save initial session state
         const initialSession: SessionState = {
             status: AppStatus.IDLE, // Keep IDLE so user can review chapters before starting
             config: nextConfig,
@@ -845,7 +818,6 @@ const App: React.FC = () => {
             addLog(`Cover image detected.`, 'info');
         }
 
-        // Stage 2: Async lightweight AI classification for ambiguous transition pages
         if (config.apiKey && config.baseUrl && extractedChapters.some(c => c.classification?.category === 'ambiguous')) {
             const aiClassifier = new AiService(config, recordTokenUsage);
             pageClassifierRef.current.classifyAmbiguousPagesAi(
@@ -863,7 +835,6 @@ const App: React.FC = () => {
             ).catch(() => {});
         }
 
-        // Whole-book local CSS style census (zero-token on import; 1-shot AI deferred until translation starts)
         runBookStyleClassification(
           extractedChapters,
           cssContents || [],
@@ -871,7 +842,6 @@ const App: React.FC = () => {
           { allowAi: false, sessionSnapshot: initialSession }
         ).catch(() => {});
         
-        // Auto-switch to studio preview view so user sees the book content immediately
         setSelectedChapterIndex(0);
         setViewMode('preview');
         setStatus(AppStatus.IDLE); // Return to idle for user to adjust settings/chapters
@@ -996,7 +966,6 @@ const App: React.FC = () => {
       currentGlossary = startGlossary;
     }
     
-    // Skip empty chapters usually
     if (!chapter.markdown || chapter.markdown.trim().length < 10) {
        if (!chapter.translatedMarkdown) { 
            addLog(`Skipping empty/short chapter: ${chapter.title}`, "info");
@@ -1004,7 +973,6 @@ const App: React.FC = () => {
        return currentGlossary;
     }
     
-    // Handle Footnote Source / Skippable / Reference Logic
     if (
       isFootnoteSourceChapter(chapter) ||
       isChapterEffectivelySkippable(chapter, config.smartSkip)
@@ -1013,7 +981,6 @@ const App: React.FC = () => {
     }
 
     if (isChapterEffectivelyReference(chapter, config.smartSkip)) {
-        // Keep original: clear any stale translation fields without polluting translatedMarkdown
         const hasStaleTranslation = Boolean(
             chapter.translatedMarkdown !== undefined ||
             chapter.proofreadMarkdown !== undefined ||
@@ -1039,11 +1006,8 @@ const App: React.FC = () => {
         return currentGlossary;
     }
 
-    // --- Translation ---
     const needsProofread = config.enableProofreading && !chapter.proofreadMarkdown;
     if (chapter.translatedMarkdown && !needsProofread && forceTranslateIndices.length === 0) {
-        // Already translated (and proofread if required), return the current ordered master glossary
-        // Do NOT overwrite it with chapter.glossary, which would wipe manual edits!
         return currentGlossary;
     } else {
         setStatus(AppStatus.TRANSLATING);
@@ -1055,6 +1019,12 @@ const App: React.FC = () => {
         if (!chapter.chunkGlossaries) chapter.chunkGlossaries = [];
         
         const initialGlossaryForChapter = currentGlossary;
+        const posteriorBookChunks = buildPosteriorChunksForChapter(
+            chapters,
+            index,
+            config.smartSkip,
+            (txt) => aiService.splitTextIntoChunks(txt, config.enableProofreading ? 1800 : undefined)
+        );
 
         const result = await aiService.translateContent(
             chapter.markdown, 
@@ -1074,53 +1044,52 @@ const App: React.FC = () => {
                       chapter.fallbackChunks!.push(current - 1);
                   }
               } else {
-                  // Merge new glossary entries into master database (strictly append-only chronological order)
-                  if (updatedGlossary) {
-                      const deltaEntries = parseGlossaryEntries(updatedGlossary);
-                      if (deltaEntries.length > 0) {
-                          const existingLower = new Set([
-                              ...savedGlossaryEntriesRef.current.map(e => normalizeGlossaryKey(e.key)),
-                              ...parseGlossaryEntries(currentGlossary).map(e => normalizeGlossaryKey(e.key))
-                          ]);
-                          const trulyNewEntries: GlossaryEntry[] = [];
-                          for (const entry of deltaEntries) {
-                              const lower = normalizeGlossaryKey(entry.key);
-                              if (!lower || existingLower.has(lower)) continue;
-                              existingLower.add(lower);
-                              trulyNewEntries.push(entry);
-                          }
+                  const rawDeltaEntries = stats?.addedEntries && stats.addedEntries.length > 0
+                      ? stats.addedEntries
+                      : updatedGlossary
+                        ? parseGlossaryEntries(updatedGlossary)
+                        : [];
+                  if (rawDeltaEntries.length > 0) {
+                      const existingLower = new Set([
+                          ...savedGlossaryEntriesRef.current.map(e => normalizeGlossaryKey(e.key)),
+                          ...parseGlossaryEntries(currentGlossary).map(e => normalizeGlossaryKey(e.key))
+                      ]);
+                      const trulyNewEntries: GlossaryEntry[] = [];
+                      for (const entry of rawDeltaEntries) {
+                          const lower = normalizeGlossaryKey(entry.key);
+                          if (!lower || existingLower.has(lower)) continue;
+                          existingLower.add(lower);
+                          trulyNewEntries.push(entry);
+                      }
 
-                          if (trulyNewEntries.length > 0) {
-                              if (isCleaningGlossaryRef.current) {
-                                  pendingGlossaryQueueRef.current.push(trulyNewEntries);
-                                  // Keep in-memory currentGlossary up-to-date so subsequent chunks don't lose newly discovered terms
-                                  const mergedEntries = mergeGlossaryEntries(
-                                      parseGlossaryEntries(currentGlossary),
-                                      trulyNewEntries
+                      if (trulyNewEntries.length > 0) {
+                          if (isCleaningGlossaryRef.current) {
+                              pendingGlossaryQueueRef.current.push(trulyNewEntries);
+                              const mergedEntries = mergeGlossaryEntries(
+                                  parseGlossaryEntries(currentGlossary),
+                                  trulyNewEntries
+                              );
+                              currentGlossary = glossaryEntriesToOutputStr(mergedEntries);
+                          } else {
+                              const addedCount = await persistenceService.current.saveGlossaryTerms(trulyNewEntries);
+                              if (addedCount > 0) {
+                                  const masterEntries = await persistenceService.current.loadGlossaryEntries();
+                                  savedGlossaryEntriesRef.current = masterEntries.map(e => ({ ...e }));
+                                  setGlossaryEntries(masterEntries);
+                                  const fullStr = glossaryEntriesToOutputStr(masterEntries);
+                                  updateLiveGlossary(fullStr);
+                                  currentGlossary = fullStr;
+
+                                  const cascadeChanges = filterSafeCascadeChanges(
+                                      detectGlossaryChanges({}, glossaryEntriesToRecord(trulyNewEntries))
                                   );
-                                  currentGlossary = glossaryEntriesToOutputStr(mergedEntries);
-                              } else {
-                                  const addedCount = await persistenceService.current.saveGlossaryTerms(trulyNewEntries);
-                                  if (addedCount > 0) {
-                                      const masterEntries = await persistenceService.current.loadGlossaryEntries();
-                                      savedGlossaryEntriesRef.current = masterEntries.map(e => ({ ...e }));
-                                      setGlossaryEntries(masterEntries);
-                                      const fullStr = glossaryEntriesToOutputStr(masterEntries);
-                                      updateLiveGlossary(fullStr);
-                                      currentGlossary = fullStr;
-
-                                      // 自动将新发现的术语回溯替换到前文已译章节/分片中的未译英文残留
-                                      const cascadeChanges = filterSafeCascadeChanges(
-                                          detectGlossaryChanges({}, glossaryEntriesToRecord(trulyNewEntries))
+                                  if (cascadeChanges.length > 0) {
+                                      const cascadedCount = await syncGlossaryChangesToChapters(
+                                          cascadeChanges,
+                                          { caseInsensitive: true }
                                       );
-                                      if (cascadeChanges.length > 0) {
-                                          const cascadedCount = await syncGlossaryChangesToChapters(
-                                              cascadeChanges,
-                                              { caseInsensitive: true }
-                                          );
-                                          if (cascadedCount > 0) {
-                                              addLog(`  > [术语回溯] 新增术语已回溯统一前文 ${cascadedCount} 处未译残留`, 'info');
-                                          }
+                                      if (cascadedCount > 0) {
+                                          addLog(`  > [术语回溯] 新增术语已回溯统一前文 ${cascadedCount} 处未译残留`, 'info');
                                       }
                                   }
                               }
@@ -1131,7 +1100,11 @@ const App: React.FC = () => {
                   let glossaryInfo = '';
                   if (stats && stats.originalCount > 0) {
                       const dropped = stats.originalCount - stats.filteredCount;
-                      glossaryInfo = `(Glossary: ${stats.filteredCount} kept, ${dropped} dropped)`;
+                      const hasTierBreakdown = (stats.coreCount ?? 0) + (stats.chunkCount ?? 0) > 0;
+                      const tierDetail = hasTierBreakdown
+                        ? ` [${stats.coreCount ?? 0} core, ${stats.chunkCount ?? 0} chunk]`
+                        : '';
+                      glossaryInfo = `(Glossary: ${stats.filteredCount} kept${tierDetail}, ${dropped} dropped)`;
                   } else {
                       const termCount = updatedGlossary ? updatedGlossary.trim().split('\n').filter(l => l.trim()).length : 0;
                       glossaryInfo = `(New Glossary: ${termCount} entries)`;
@@ -1139,6 +1112,14 @@ const App: React.FC = () => {
                   
                   const actionWord = config.enableProofreading ? "Translated & Reviewed" : "Translated";
                   addLog(`  > ${actionWord} part ${current}/${total} of "${chapter.title}"... ${glossaryInfo}${formatUsageTag(chunkUsage)}`, 'info');
+                  if (stats?.silentDrifts && stats.silentDrifts.length > 0) {
+                      for (const d of stats.silentDrifts) {
+                          addLog(
+                            `  > [术语审计] "${chapter.title}" 第 ${current}/${total} 部分原文命中 "${d.key}" (${d.sourceHits} 处)，译文未见标准译名 "${d.expectedTarget}"`,
+                            'info'
+                          );
+                      }
+                  }
                   if (stats?.corruptedCharCount && stats.corruptedCharCount > 0) {
                       addLog(
                         `  > ⚠️ 检测到模型返回 ${stats.corruptedCharCount} 处编码乱码字符（\uFFFD），建议在章节列表中手动重译「${chapter.title}」第 ${current}/${total} 部分。`,
@@ -1152,7 +1133,6 @@ const App: React.FC = () => {
                   }
               }
               
-              // Incrementally persist chunk footnotes into chapter state
               if (chunkFootnotes && Object.keys(chunkFootnotes).length > 0) {
                   chapter.translatedFootnotes = {
                       ...(chapter.translatedFootnotes || {}),
@@ -1179,7 +1159,12 @@ const App: React.FC = () => {
           initialGlossaryForChapter,
           buildPosteriorTextForChapter(chapters, index, config.smartSkip),
           chapter.internalizedFootnotes || {},
-          footnotePoolRef.current
+          footnotePoolRef.current,
+          {
+              initialGlossaryEntries: effectiveEntries,
+              posteriorBookChunks,
+              currentChapterIndex: chapter.index ?? index
+          }
         );
         chapter.translatedMarkdown = result.content;
         chapter.translatedFootnotes = {
@@ -1196,7 +1181,6 @@ const App: React.FC = () => {
         
         currentGlossary = result.glossary;
         
-        // If in combined mode, we treat the translation result as the proofread result too
         if (config.enableProofreading) {
             chapter.proofreadMarkdown = result.content;
             chapter.proofreadChunks = [...(chapter.translatedChunks || [])];
@@ -1246,7 +1230,6 @@ const App: React.FC = () => {
         }
         footnotePoolRef.current.restoreFromChapters(chapters);
 
-        // If chapter is skip, reference, or footnote source, do not run AI translation
         if (isChapterNonTranslatable(chapter, config.smartSkip)) {
             addLog(`Chapter "${chapter.title}" is marked as skipped/reference/footnote-source and does not need translation.`, 'info');
             return;
@@ -1266,16 +1249,13 @@ const App: React.FC = () => {
         const activeChapters = chaptersRef.current;
         const activeChapter = activeChapters[index];
         {
-            // Use AI split to recover original chunk structure
             const sourceChunks = aiService.splitTextIntoChunks(
                 activeChapter.markdown,
                 config.enableProofreading ? 1800 : undefined
             );
             
-            // Sync local fallbacks with detection if needed
             const explicit = activeChapter.fallbackChunks || [];
             const implicit: number[] = [];
-            // If translatedMarkdown exists but chunks are missing/mismatched, scan by content
             sourceChunks.forEach((sChunk, i) => {
                 const trimmed = sChunk.trim();
                 if (trimmed.length > 20 && activeChapter.translatedMarkdown?.includes(trimmed)) {
@@ -1284,7 +1264,6 @@ const App: React.FC = () => {
             });
             activeChapter.fallbackChunks = [...new Set([...explicit, ...implicit])].sort((a,b) => a-b);
             
-            // Re-initialize chunks array if it's stale/missing
             if (!activeChapter.translatedChunks || activeChapter.translatedChunks.length !== sourceChunks.length) {
                 activeChapter.translatedChunks = new Array(sourceChunks.length).fill(null);
                 activeChapter.chunkGlossaries = new Array(sourceChunks.length).fill('');
@@ -1301,22 +1280,18 @@ const App: React.FC = () => {
         }
         failedIndices.sort((a, b) => a - b);
         
-        // If still no failed indices, it means user wants a FULL re-translation (the button says "Re-Translate")
         if (failedIndices.length === 0 && (activeChapter.translatedMarkdown || activeChapter.proofreadMarkdown)) {
             addLog(`Chapter "${activeChapter.title}" requested for full re-translation.`, 'info');
-            // Force ALL chunks to be retried
             const sourceChunks = aiService.splitTextIntoChunks(activeChapter.markdown, config.enableProofreading ? 1800 : undefined);
             failedIndices = sourceChunks.map((_, i) => i);
             activeChapter.chunkGlossaries = new Array(sourceChunks.length).fill('');
         }
         
-        // Fetch the latest ordered master glossary from DB for accurate retry
         const freshEntries = await persistenceService.current.loadGlossaryEntries();
         const runningGlossary = glossaryEntriesToOutputStr(freshEntries);
         
         await processChapter(index, aiService, activeChapters, effectiveSystemInstruction, failedIndices, runningGlossary);
         
-        // Update percentages
         const totalSteps = chapters.length;
         const stepsDoneCount = chapters.reduce((acc, c) => {
             if (isChapterNonTranslatable(c, config.smartSkip)) return acc + 1;
@@ -1326,13 +1301,9 @@ const App: React.FC = () => {
         const currentProgress = Math.min(100, (stepsDoneCount / totalSteps) * 100);
         updateProgress(currentProgress);
         
-        // If reached 100% or was already completed, rebuild to ensure the download reflects the retry
-        // We use Math.floor to be safe with float precision
         if ((status === AppStatus.COMPLETED || Math.floor(currentProgress) >= 100) && currentFile) {
             await rebuildEpub(chapters, config, currentFile.name);
         } else {
-            // Keep current status if it was COMPLETED (rebuildEpub will set it anyway)
-            // or stay IDLE/ERROR
             if (status !== AppStatus.COMPLETED) {
                 setStatus(AppStatus.IDLE);
             }
@@ -1454,7 +1425,7 @@ const App: React.FC = () => {
   };
 
   const handleUpdateGlossary = async (newText: string) => {
-    const newEntries = parseGlossaryEntries(newText);
+    const newEntries = hydrateGlossaryTiers(parseGlossaryEntries(newText), savedGlossaryEntriesRef.current);
     const changes = detectGlossaryChanges(
       glossaryEntriesToRecord(savedGlossaryEntriesRef.current),
       glossaryEntriesToRecord(newEntries)
@@ -1491,7 +1462,7 @@ const App: React.FC = () => {
 
   const handleToggleBulkEdit = () => {
     if (isBulkEdit) {
-      const parsed = parseGlossaryEntries(liveGlossaryRef.current);
+      const parsed = hydrateGlossaryTiers(parseGlossaryEntries(liveGlossaryRef.current), glossaryEntries);
       setEditingTermKey(null);
       setGlossaryEntries(parsed);
       setIsBulkEdit(false);
@@ -1524,14 +1495,14 @@ const App: React.FC = () => {
        index++;
        newKey = `新词条_${index}`;
      }
-     const nextEntries = [...glossaryEntries, { key: newKey, value: "" }];
+     const nextEntries: GlossaryEntry[] = [...glossaryEntries, { key: newKey, value: "", tier: 'core' }];
      setGlossaryEntries(nextEntries);
      updateLiveGlossary(glossaryEntriesToOutputStr(nextEntries));
   };
 
   const handleUpdateTermTarget = (key: string, newTarget: string) => {
     const nextEntries = glossaryEntries.map(e =>
-      e.key === key ? { key: e.key, value: newTarget } : e
+      e.key === key ? { ...e, value: newTarget } : e
     );
     setGlossaryEntries(nextEntries);
     updateLiveGlossary(glossaryEntriesToOutputStr(nextEntries));
@@ -1565,7 +1536,7 @@ const App: React.FC = () => {
   const handleManualSyncGlossary = async () => {
     let cleanEntries: GlossaryEntry[];
     if (isBulkEdit) {
-      cleanEntries = parseGlossaryEntries(liveGlossaryRef.current);
+      cleanEntries = hydrateGlossaryTiers(parseGlossaryEntries(liveGlossaryRef.current), glossaryEntries);
     } else {
       const { entries: resolved, conflictKey } = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
       if (conflictKey) {
@@ -1702,7 +1673,6 @@ const App: React.FC = () => {
             document.body.removeChild(a);
           }
         } catch {
-          // ignore
         }
       }, 10000);
       return { success: true, url };
@@ -1923,7 +1893,6 @@ const App: React.FC = () => {
           message: `正在编译并打包全版本合集 (${i + 1}/${EXPORT_VARIANTS.length})：${variant.editionLabel}·${variant.label}...`
         });
 
-        // generateEpub mutates the passed JSZip instance, so load a fresh copy per variant
         const originalZip = await new JSZip().loadAsync(ctx.zipBuffer);
         const epubBlob = await epubService.current.generateEpub(
           ctx.chaptersToPack,
@@ -2040,7 +2009,6 @@ const App: React.FC = () => {
     try {
       const aiService = new AiService(config, recordTokenUsage);
       
-      // Step 1: Parse EPUB (Only if not already parsed - fallback safety)
       if (chaptersRef.current.length === 0 && currentFile) {
         setStatus(AppStatus.PARSING);
         addLog("Parsing EPUB and converting XHTML to Markdown...", "process");
@@ -2071,11 +2039,9 @@ const App: React.FC = () => {
         setChapters(extractedChapters); // Sync state
         coverPathRef.current = coverPath;
 
-        // Persist initial data
         await persistenceService.current.saveChapters(extractedChapters);
         await persistenceService.current.saveImages(images);
         
-        // Save initial session state
         const fallbackSession: SessionState = {
             status: AppStatus.PARSING,
             config,
@@ -2108,7 +2074,6 @@ const App: React.FC = () => {
       }
 
       let runningGlossary = "";
-      // Load current ordered master glossary from persistence
       const initialGlossaryEntries = await persistenceService.current.loadGlossaryEntries();
       savedGlossaryEntriesRef.current = initialGlossaryEntries.map(e => ({ ...e }));
       setGlossaryEntries(initialGlossaryEntries);
@@ -2146,19 +2111,15 @@ const App: React.FC = () => {
             return;
         }
 
-        // Re-check skip/reference status in each iteration to respect real-time user changes
         const currentChapter = chaptersRef.current[i];
         if (isChapterEffectivelySkippable(currentChapter, config.smartSkip)) {
             continue;
         }
 
-        // AUTO-RETRY logic: Only retry if mode is explicitly 'retry'
-        // This follows user request: "Ignore failed parts, finish untouched first"
         let chapterFallbacks: number[] = [];
         if (mode === 'retry') {
             chapterFallbacks = [...(currentChapter.fallbackChunks || [])];
             if (config.enableProofreading && currentChapter.fallbackProofreadChunks) {
-                // Merge unique indices
                 currentChapter.fallbackProofreadChunks.forEach(idx => {
                     if (!chapterFallbacks.includes(idx)) chapterFallbacks.push(idx);
                 });
@@ -2170,7 +2131,6 @@ const App: React.FC = () => {
         chaptersTranslatedCount++;
         addLog(`Finished Chapter ${i+1}`, "success");
         
-        // Update progress
         const currentTotalSteps = chaptersRef.current.length;
         const stepsDone = chaptersRef.current.reduce((acc, c) => {
              if (isChapterNonTranslatable(c, config.smartSkip)) return acc + 1;
@@ -2183,7 +2143,6 @@ const App: React.FC = () => {
         await saveSessionState(AppStatus.TRANSLATING, newProgress);
       }
 
-      // Final Step: Packaging
       if (currentFile) {
           updateProgress(100);
 
@@ -2298,7 +2257,6 @@ const App: React.FC = () => {
 
   return (
     <div className="flex flex-col h-full bg-white">
-      {/* Header */}
       <header className="bg-white border-b border-black px-8 py-5 flex items-center justify-between flex-shrink-0">
         <div className="flex items-center gap-4">
           <img src={logoUrl} alt="TransLit Logo" className="w-9 h-9 object-contain" />
@@ -2371,7 +2329,6 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      {/* Hidden File Input for Missing Zip Recovery */}
       <input 
         id="missing-zip-input"
         data-testid="missing-zip-input"
@@ -2382,7 +2339,6 @@ const App: React.FC = () => {
         onChange={handleMissingZipFileSelect} 
       />
 
-      {/* Missing Original EPUB Banner for Restored Sessions */}
       {isMissingZip && (
         <div className="bg-amber-50 border-b border-amber-300 px-8 py-3 flex items-center justify-between text-xs font-mono text-amber-900 shrink-0">
           <div className="flex items-center gap-2">
@@ -2403,7 +2359,6 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Export Process & Download Status Notification */}
       {exportNotification && (
         <div className={`px-8 py-2.5 flex items-center justify-between text-xs font-mono shrink-0 transition-all ${
           exportNotification.type === 'error' ? 'bg-red-50 text-red-900 border-b border-red-300' :
@@ -2440,14 +2395,11 @@ const App: React.FC = () => {
         </div>
       )}
 
-      {/* Main Content */}
       <main className="flex-1 overflow-hidden flex flex-col md:flex-row">
         
-        {/* Left Panel: Configuration & Input */}
         <div className="w-full md:w-1/2 lg:w-5/12 p-6 md:p-8 overflow-y-auto border-r border-black custom-scrollbar bg-neutral-50/40">
           
           <div className="max-w-xl mx-auto space-y-6">
-            {/* Book Upload or Book Active Studio Card */}
             {!currentFile ? (
               <FileUpload 
                 onFileSelect={handleFileSelect} 
@@ -2477,7 +2429,6 @@ const App: React.FC = () => {
                             </div>
                         </div>
                     </div>
-                    {/* Clear / Replace Actions */}
                     {!isWorking && (
                       <div className="flex items-center gap-1 shrink-0">
                         <input 
@@ -2528,7 +2479,6 @@ const App: React.FC = () => {
                     )}
                  </div>
 
-                 {/* Progress Bar & Chapter Count */}
                  {chapters.length > 0 && (
                    <div className="space-y-1.5 pt-1">
                      <div className="flex items-center justify-between text-[11px] font-mono text-neutral-600">
@@ -2546,9 +2496,7 @@ const App: React.FC = () => {
                    </div>
                  )}
 
-                 {/* Workflow Control Buttons */}
                  <div className="pt-2">
-                    {/* Start / Resume Button */}
                     {(status === AppStatus.IDLE || status === AppStatus.PAUSED) && (
                     <button
                         onClick={handleMainActionClick}
@@ -2559,7 +2507,6 @@ const App: React.FC = () => {
                     </button>
                     )}
 
-                    {/* Pause Button */}
                     {(status === AppStatus.TRANSLATING ||  status === AppStatus.PARSING) && (
                         <button 
                             onClick={handlePause}
@@ -2569,7 +2516,6 @@ const App: React.FC = () => {
                         </button>
                     )}
 
-                    {/* Resume Button */}
                     {status === AppStatus.ERROR && (
                     <button
                         onClick={handleMainActionClick}
@@ -2579,7 +2525,6 @@ const App: React.FC = () => {
                     </button>
                     )}
                     
-                    {/* Restart Button (If Completed) */}
                      {status === AppStatus.COMPLETED && (
                         <button
                             onClick={handleMainActionClick}
@@ -2643,7 +2588,6 @@ const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Panel: Studio Typesetting & Workbench */}
         <div className="w-full md:w-1/2 lg:w-7/12 bg-white text-black p-0 flex flex-col relative border-l border-neutral-300">
           <div className="p-3 border-b border-neutral-300 bg-neutral-100/90 flex flex-wrap items-center justify-between z-10 shadow-none px-5 gap-3">
              <div className="flex gap-1.5 p-1 bg-white rounded-none border border-neutral-300">
@@ -2679,7 +2623,6 @@ const App: React.FC = () => {
              </div>
 
              <div className="flex items-center gap-2">
-                {/* Chapter & Mode Selectors when in Preview Mode */}
                 {viewMode === 'preview' && chapters.length > 0 && (
                     <>
                         <div className="hidden sm:flex bg-white border border-neutral-300 p-0.5 font-mono text-[11px]">
@@ -2784,7 +2727,6 @@ const App: React.FC = () => {
                             <div className="flex-1 bg-neutral-100/90 overflow-y-auto custom-scrollbar p-6 md:p-10 pb-16">
                                 <div className="max-w-2xl mx-auto bg-white border border-neutral-300 shadow-sm p-8 md:p-14 min-h-[750px] flex flex-col justify-between transition-all">
                                     <div>
-                                        {/* Running Header */}
                                         <div className="border-b border-neutral-200 pb-3 mb-7 text-[11px] font-mono uppercase tracking-widest text-neutral-400 flex items-center justify-between gap-4 select-none">
                                             <span className="truncate max-w-[220px]">
                                                 {currentFile?.name ? currentFile.name.replace(/\.epub$/i, '') : 'TransLit Studio'}
@@ -2800,7 +2742,6 @@ const App: React.FC = () => {
                                             </span>
                                         </div>
 
-                                        {/* Chapter Status Banner */}
                                         {status === AppStatus.TRANSLATING && activeChapterIndexRef.current === selectedChapterIndex ? (
                                             <div className="mb-6 p-3 bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-mono flex items-center justify-between animate-pulse">
                                                 <div className="flex items-center gap-2">
@@ -2851,7 +2792,6 @@ const App: React.FC = () => {
                                             </div>
                                         ) : null}
 
-                                        {/* Content Area */}
                                         {(() => {
                                             const hasRichHtmlContent = Boolean(
                                                 activeChapter.content && /<[a-z][\s\S]*>/i.test(activeChapter.content)
@@ -3033,7 +2973,6 @@ const App: React.FC = () => {
                                             );
                                         })()}
 
-                                        {/* Fallback Chapter Footnotes Area (only when raw HTML DOM is unavailable) */}
                                         {!(activeChapter.content && /<[a-z][\s\S]*>/i.test(activeChapter.content)) &&
                                             activeChapter.internalizedFootnotes &&
                                             Object.keys(activeChapter.internalizedFootnotes).length > 0 && (
@@ -3062,7 +3001,6 @@ const App: React.FC = () => {
                                         )}
                                     </div>
 
-                                    {/* Running Footer */}
                                     <div className="border-t border-[#e5e1d8] pt-4 mt-12 flex items-center justify-between text-[11px] font-mono text-neutral-400 select-none">
                                         <span>字数: ~{(isChapterEffectivelyReference(activeChapter, config.smartSkip) ? (activeChapter.markdown || '') : (activeChapter.translatedMarkdown || activeChapter.markdown || '')).length} 字符</span>
                                         <span>- {selectedChapterIndex + 1} -</span>
@@ -3228,10 +3166,8 @@ const App: React.FC = () => {
                                                 {(hasFallbacks || status === AppStatus.IDLE || status === AppStatus.COMPLETED || status === AppStatus.ERROR || status === AppStatus.PAUSED) && (
                                                     <button 
                                                         onClick={() => {
-                                                            // Sync detected fallbacks to the chapter object before retrying
                                                             chapter.fallbackChunks = detectedFallbacks;
                                                             chapter.fallbackProofreadChunks = detectedProofreadFallbacks;
-                                                            // Ensure translatedChunks is at least pre-split if missing
                                                             const sourceChunks = splitTextIntoChunks(
                                                                 chapter.markdown || '',
                                                                 config.enableProofreading ? 1800 : 3000
@@ -3336,11 +3272,10 @@ const App: React.FC = () => {
                             />
                         ) : (
                                 <div className="flex-1 overflow-hidden flex flex-col">
-                                    {/* Stats & Search Bar */}
                                     <div className="p-3 border-b border-neutral-200 bg-neutral-50 flex flex-wrap items-center justify-between gap-3">
                                         <div className="flex items-center gap-2 text-[10px] font-mono text-neutral-600 uppercase tracking-widest">
                                             <Tag className="w-3 h-3 text-neutral-500" />
-                                            <span>{glossaryEntries.length} 条术语 · 按出现顺序</span>
+                                            <span>{glossaryEntries.length} 条术语 · {glossaryEntries.filter(isGlossaryEntryCore).length} 核心 · 按出现顺序</span>
                                         </div>
                                         <div className="relative flex-1 max-w-xs">
                                             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
@@ -3354,7 +3289,6 @@ const App: React.FC = () => {
                                         </div>
                                     </div>
 
-                                    {/* Table View */}
                                     <div className="flex-1 overflow-x-auto overflow-y-auto custom-scrollbar p-2">
                                         <table className="w-full text-left border-collapse min-w-[640px]">
                                             <thead>
@@ -3373,32 +3307,44 @@ const App: React.FC = () => {
                                                         return normalizeGlossaryKey(key).includes(q) || 
                                                                normalizeGlossaryKey(parsed).includes(q);
                                                     })
-                                                    .map(({ key, value }) => {
+                                                    .map((entry) => {
+                                                        const { key, value } = entry;
                                                         const parsed = parseGlossaryValue(value);
                                                         const isEditingKey = editingTermKey?.origKey === key;
+                                                        const isCore = isGlossaryEntryCore(entry);
                                                         return (
                                                             <tr key={key} className="group/row hover:bg-neutral-50 transition-colors align-top">
                                                                 <td className="p-1.5">
-                                                                    <input 
-                                                                        type="text" 
-                                                                        value={isEditingKey ? editingTermKey.draft : key}
-                                                                        onFocus={() => setEditingTermKey({ origKey: key, draft: key })}
-                                                                        onChange={(e) => setEditingTermKey({ origKey: key, draft: e.target.value })}
-                                                                        onBlur={() => {
-                                                                          if (editingTermKey && editingTermKey.origKey === key) {
-                                                                            commitTermKeyRename(key, editingTermKey.draft);
-                                                                          }
-                                                                        }}
-                                                                        onKeyDown={(e) => {
-                                                                          if (e.key === 'Enter') {
-                                                                            e.currentTarget.blur();
-                                                                          } else if (e.key === 'Escape') {
-                                                                            setEditingTermKey(null);
-                                                                          }
-                                                                        }}
-                                                                        disabled={isWorking}
-                                                                        className="w-full bg-transparent p-1.5 text-black outline-none focus:bg-neutral-100 rounded-none transition-colors font-mono text-sm font-semibold disabled:opacity-50"
-                                                                    />
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <input 
+                                                                            type="text" 
+                                                                            value={isEditingKey ? editingTermKey.draft : key}
+                                                                            onFocus={() => setEditingTermKey({ origKey: key, draft: key })}
+                                                                            onChange={(e) => setEditingTermKey({ origKey: key, draft: e.target.value })}
+                                                                            onBlur={() => {
+                                                                              if (editingTermKey && editingTermKey.origKey === key) {
+                                                                                commitTermKeyRename(key, editingTermKey.draft);
+                                                                              }
+                                                                            }}
+                                                                            onKeyDown={(e) => {
+                                                                              if (e.key === 'Enter') {
+                                                                                e.currentTarget.blur();
+                                                                              } else if (e.key === 'Escape') {
+                                                                                setEditingTermKey(null);
+                                                                              }
+                                                                            }}
+                                                                            disabled={isWorking}
+                                                                            className="w-full min-w-0 bg-transparent p-1.5 text-black outline-none focus:bg-neutral-100 rounded-none transition-colors font-mono text-sm font-semibold disabled:opacity-50"
+                                                                        />
+                                                                        {isCore && (
+                                                                            <span
+                                                                                title="核心术语（常驻系统前缀）"
+                                                                                className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-neutral-900 text-white leading-none"
+                                                                            >
+                                                                                核心
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
                                                                 </td>
                                                                 <td className="p-1.5">
                                                                     <input 
@@ -3448,9 +3394,7 @@ const App: React.FC = () => {
             )}
           </div>
 
-          {/* Bottom Collapsible Status Capsule & Console Log Drawer */}
           <div className="absolute bottom-0 left-0 right-0 z-30 flex flex-col bg-neutral-950 text-white border-t border-neutral-800 transition-all duration-300">
-            {/* Expanded Terminal Panel */}
             {isLogDrawerOpen && (
               <div className="h-64 flex flex-col border-b border-neutral-800 bg-black/95">
                 <div className="px-4 py-2 border-b border-neutral-800 flex items-center justify-between gap-3 bg-neutral-900/90 select-none">
@@ -3512,10 +3456,8 @@ const App: React.FC = () => {
               </div>
             )}
 
-            {/* Compact Bottom Bar (Always Visible Capsule) */}
             <div className="h-10 px-4 flex items-center justify-between text-xs font-mono bg-neutral-950 select-none border-t border-neutral-800">
               <div className="flex items-center gap-3 min-w-0 pr-4">
-                {/* Status indicator dot */}
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className={`w-2 h-2 rounded-full ${
                     isWorking ? 'bg-emerald-400 animate-pulse' :
@@ -3535,7 +3477,6 @@ const App: React.FC = () => {
 
                 <span className="text-neutral-700 hidden sm:inline">|</span>
 
-                {/* Chapters & Glossary Stats */}
                 <span className="text-[11px] text-neutral-400 shrink-0 hidden sm:inline">
                   {chapters.filter(c => c.translatedMarkdown || isChapterNonTranslatable(c, config.smartSkip)).length}/{chapters.length} 章 · 术语 {glossaryEntries.length} 条
                 </span>
@@ -3554,13 +3495,11 @@ const App: React.FC = () => {
 
                 <span className="text-neutral-700 hidden md:inline">|</span>
 
-                {/* Latest log snippet */}
                 <span className="text-[11px] text-neutral-400 truncate hidden md:inline font-mono">
                   {logs.length > 0 ? logs[logs.length - 1].message : '就绪'}
                 </span>
               </div>
 
-              {/* Drawer Toggle */}
               <button
                 onClick={() => setIsLogDrawerOpen(!isLogDrawerOpen)}
                 className="flex items-center gap-1.5 text-[11px] text-neutral-300 hover:text-white px-2.5 py-1 bg-neutral-900 border border-neutral-700 hover:border-neutral-500 transition-colors shrink-0"
@@ -3578,7 +3517,6 @@ const App: React.FC = () => {
 
       </main>
 
-      {/* Preview Modal */}
       {previewChapter && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-10 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
               <div className="bg-white w-full max-w-4xl h-[90vh] flex flex-col rounded-none shadow-none overflow-hidden border border-black animate-in zoom-in-95 duration-200">

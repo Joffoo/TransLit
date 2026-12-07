@@ -1,4 +1,3 @@
-
 import { AppConfig, BookStyleRoleMap, FootnoteNode, TokenUsage } from "../types";
 import { 
     TRANSLATION_PROMPT_NOTES, 
@@ -11,15 +10,23 @@ import {
     FMT_ONE_STEP_NO_GLOSSARY
 } from "../prompts";
 import {
+  GlossaryEntry,
   parseGlossaryEntries,
   glossaryEntriesToOutputStr,
-  mergeGlossaryStrings,
+  mergeGlossaryEntries,
   reconcileOptimizedGlossary,
   filterGlossaryDeltaByPosterior,
   reconcileGlossaryDrift,
   normalizeTextForGlossarySearch,
+  isGlossaryEntryCore,
+  matchGlossaryEntriesForChunk,
+  auditChunkSilentDrift,
+  hydrateGlossaryTiers,
   GlossaryDriftFix,
-  PosteriorSearchInput
+  PosteriorChunkInput,
+  PosteriorSearchInput,
+  FilterDeltaResult,
+  SilentDriftAlert
 } from "../utils/glossaryUtils";
 import {
   FootnotePool,
@@ -35,19 +42,12 @@ import {
 } from "./styleClassifier";
 import { encodeBlocksForWire, decodeBlocksFromWire } from "../utils/blockProtocol";
 
-/**
- * Counts Unicode replacement characters (\uFFFD) emitted by corrupted model tokens.
- * Intentionally ignores ordinary geometric square characters such as `■`.
- */
 export function countReplacementChars(text: string): number {
   if (!text) return 0;
   const matches = text.match(/\uFFFD/g);
   return matches ? matches.length : 0;
 }
 
-/**
- * Splits text into manageable chunks respecting paragraph and line boundaries.
- */
 export function splitTextIntoChunks(text: string, customSize: number = 3000): string[] {
   const size = customSize > 0 ? customSize : 3000;
   if (!text || text.length <= size) return [text];
@@ -164,15 +164,6 @@ export function extractTokenUsage(data: any): TokenUsage | undefined {
   };
 }
 
-/**
- * Builds candidate API endpoint URLs from a user-configured baseUrl.
- * - Strips trailing slashes and accidental `/chat/completions` or `/models` suffixes.
- * - Normalizes scheme-less hostnames (`http://` for localhost/127.0.0.1, `https://` otherwise).
- * - When given a bare origin without a path (e.g. `https://origincoder.com/`), tries
- *   standard OpenAI `/v1/<endpoint>` first and falls back to `/<endpoint>`.
- * - When given a custom sub-path without a version segment (e.g. `https://openrouter.ai/api`),
- *   tries `<path>/<endpoint>` first and falls back to `<path>/v1/<endpoint>`.
- */
 export function buildApiEndpointCandidates(
   rawBaseUrl: string,
   endpoint: 'chat/completions' | 'models'
@@ -209,11 +200,6 @@ export function buildApiEndpointCandidates(
   return [`${cleanBase}/${endpoint}`, `${cleanBase}/v1/${endpoint}`];
 }
 
-/**
- * Returns true when running in a browser HTTP(S) origin where the same-origin
- * `/__api_proxy` endpoint (Vite dev/preview, Cloudflare Workers, or Cloudflare Pages)
- * can be used to bypass browser CORS restrictions.
- */
 export function canUseSameOriginApiProxy(): boolean {
   if (typeof window === 'undefined' || !window.location) return false;
   const proto = window.location.protocol;
@@ -251,9 +237,6 @@ export async function fetchViaProxyOrDirect(
       return proxyRes;
     }
 
-    // Any response without `x-translit-proxy: 1` means `/__api_proxy` is not mounted
-    // on this static-only host (returning 404/405/403/501 or SPA fallback HTML).
-    // Fall back to direct browser fetch.
     return await fetch(targetUrl, init);
   } catch {
     return await fetch(targetUrl, init);
@@ -612,7 +595,6 @@ export async function requestChatCompletionFromCandidates(
 }
 
 export class AiService {
-  // Safe chunk size to avoid context limits (approx 3000 chars)
   private CHUNK_SIZE = 3000;
   private config: AppConfig;
   private defaultFootnotePool = new FootnotePool();
@@ -625,10 +607,6 @@ export class AiService {
     this.onUsage = onUsage;
   }
 
-  /**
-   * 1-Shot Book Style Semantic Classifier:
-   * Maps all styled CSS classes of a book into orthogonal Pure Heti publishing roles.
-   */
   async classifyBookStyles(candidates: BookStyleCandidate[]): Promise<BookStyleRoleMap> {
     if (!candidates || candidates.length === 0) return {};
     const { systemPrompt, userPrompt } = buildStyleClassificationPrompt(candidates);
@@ -636,10 +614,6 @@ export class AiService {
     return parseStyleClassificationResponse(result.translation, candidates);
   }
 
-  /**
-   * Stage 2 Lightweight AI Page Classifier:
-   * Sends only `{ title, wordCount, snippet: text.slice(0, 200) }` to classify transition pages.
-   */
   async classifyPageSnippet(payload: LightweightPagePayload): Promise<LightweightAiVerdict> {
     const safePayload: LightweightPagePayload = {
       title: payload.title,
@@ -669,10 +643,6 @@ export class AiService {
     }
   }
 
-  /**
-   * Cleans the glossary using Gemini to remove noise and redundancies,
-   * while deterministically preserving the original chronological order.
-   */
   async optimizeGlossary(glossaryText: string): Promise<string> {
       try {
           const originalEntries = parseGlossaryEntries(glossaryText);
@@ -689,11 +659,6 @@ export class AiService {
       }
   }
 
-  /**
-   * Cleans newly added terms by filtering out generic words and noise,
-   * while deterministically preserving their original input order.
-   * Exact/case-insensitive deduplication against master glossary is handled locally.
-   */
   async optimizeIncrementalGlossary(newTermsText: string, _masterGlossaryText?: string): Promise<string> {
       try {
           const originalEntries = parseGlossaryEntries(newTermsText);
@@ -711,9 +676,6 @@ export class AiService {
       }
   }
 
-  /**
-   * Helper to retry operations with exponential backoff.
-   */
   private async retry<T>(
     operation: () => Promise<T>, 
     retries: number = 3, 
@@ -751,8 +713,6 @@ export class AiService {
         /\b(?:API Error|HTTP|status)\s*[:=]?\s*400\b/i.test(errString) ||
         errString.toLowerCase().includes('empty response');
       
-      // Allow exactly 1 retry for empty responses or 400 errors.
-      // Since default retries is 3, if retries <= 2, we've already retried once.
       if (isEmptyOrBadRequest && retries <= 2) {
           throw error;
       }
@@ -772,11 +732,6 @@ export class AiService {
     }
   }
 
-  /**
-   * Detects catastrophic protocol, meta-response, or length collapse (e.g. model greeting,
-   * "no content received", partial block wipeout, or upstream proxy dropping the user payload)
-   * so it never silently overwrites source blocks.
-   */
   private detectTranslationCollapse(
     sourceChunk: string,
     sourceBlockCount: number,
@@ -838,29 +793,19 @@ export class AiService {
     return { collapsed: false };
   }
 
-  /**
-   * Splits text into manageable chunks.
-   */
   public splitTextIntoChunks(text: string, customSize?: number): string[] {
     return splitTextIntoChunks(text, customSize || this.CHUNK_SIZE);
   }
 
-  /**
-   * Cleans the model output by removing thinking tags and conversational prefixes.
-   * Also extracts translation and glossary if they are wrapped in tags.
-   */
   private parseResponse(text: string): { translation: string; glossary?: string } {
     if (!text) return { translation: "" };
 
-    // 1. Remove <think> blocks
     let clean = text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 
-    // 2. Try to extract from <translation> and <glossary> tags
     let translationMatch = clean.match(/<translation>([\s\S]*?)<\/translation>/i);
     const glossaryMatch = clean.match(/<glossary>([\s\S]*?)<\/glossary>/i);
 
     if (!translationMatch) {
-      // Robustness: Handle unclosed <translation> tag if LLM output was truncated
       const unclosedMatch = clean.match(/<translation>([\s\S]*)$/i);
       if (unclosedMatch) {
         let content = unclosedMatch[1];
@@ -869,7 +814,6 @@ export class AiService {
         }
         translationMatch = [unclosedMatch[0], content];
       } else {
-        // Robustness: If <translation> completely missing in two-step response, fallback to <translation_draft>
         const draftMatch = clean.match(/<translation_draft>([\s\S]*?)(?:<\/translation_draft>|$)/i);
         if (draftMatch) {
           translationMatch = draftMatch;
@@ -880,18 +824,12 @@ export class AiService {
     if (translationMatch) {
       let translation = translationMatch[1].trim();
       
-      // Post-process: Remove leaked step 1 draft if model dumped both passes inside <translation>
       translation = translation.replace(/^(?:#+\s*|\*+|\[)?第一步[:：\s]*[\s\S]*?(?:#+\s*|\*+|\[)?第二步[:：\s]*[^\n]*\n/i, '').trim();
-      // Post-process: Remove common step 2 headers that models might include inside the tag
-      // Critical: Must use [^\n]* to only strip the heading line, never [^]* which would wipe all subsequent paragraphs
       translation = translation.replace(/^(?:#+\s*|\*+|\[)?第二步[:：\s]*[^\n]*\n/i, '').trim();
-      // Also catch the specific user-reported string if it persists
       translation = translation.replace(/^\[第二步：最终审校润色后的内容\]\s*\n?/i, '').trim();
       
-      // Salvage any footnote definitions placed inside <translation_draft> or outside </translation>
       const salvagedMap = new Map<string, string>();
 
-      // 1. Tag-based footnote definitions: [FN_DEF:...] or 【FN_DEF:...】 (supports optional closing tag)
       const fnDefRegex = /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|(?:<\/translation(?:_draft)?>)|$)/gi;
       let fnMatch: RegExpExecArray | null;
       while ((fnMatch = fnDefRegex.exec(clean)) !== null) {
@@ -904,7 +842,6 @@ export class AiService {
         }
       }
 
-      // 2. Standard markdown footnote definitions: [^...]: ... (supports Chinese brackets and multiline)
       const mdDefRegex = /(?:^|\n)((?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|(?:<\/translation(?:_draft)?>)|$))/g;
       let mdMatch: RegExpExecArray | null;
       while ((mdMatch = mdDefRegex.exec(clean)) !== null) {
@@ -927,7 +864,6 @@ export class AiService {
       return { translation, glossary };
     }
 
-    // Fallback: original cleaning logic if tags are missing
     const codeBlockRegex = /^```(?:markdown|md)?\n([\s\S]*?)\n```$/i;
     const match = clean.match(codeBlockRegex);
     if (match) {
@@ -939,9 +875,6 @@ export class AiService {
     return { translation: clean.trim() };
   }
 
-  /**
-   * Generic OpenAI-Compatible Chat Completion (SSE streaming with graceful downgrade)
-   */
   private async generate(
       prompt: string, 
       systemInstruction: string, 
@@ -1050,9 +983,6 @@ export class AiService {
       return this.retry(operation);
   }
 
-  /**
-   * Fetches available model IDs from an OpenAI-compatible GET /models endpoint.
-   */
   async fetchModels(): Promise<string[]> {
     if (!this.config.apiKey) throw new Error("API Key is required.");
     if (!this.config.baseUrl) throw new Error("Base URL is required.");
@@ -1079,9 +1009,6 @@ export class AiService {
     return Array.from(new Set(ids)).sort((a, b) => a.localeCompare(b));
   }
 
-  /**
-   * Verifies the connection to the configured API.
-   */
   async testConnection(): Promise<boolean> {
       try {
           const testPrompt = "Ping";
@@ -1094,21 +1021,11 @@ export class AiService {
       }
   }
 
-  private mergeGlossary(base: string, delta: string): string {
-    // Preserve established base entries & insertion order (append-only for Prefix Caching)
-    return mergeGlossaryStrings(base, delta);
-  }
-
-  /**
-   * Filters candidate terms in deltaGlossary by searching posterior text.
-   * Delegates to filterGlossaryDeltaByPosterior for case-insensitive deduplication,
-   * word-boundary matching, morphological variants, casing verification, and precomputed text reuse.
-   */
   private filterDeltaByPosterior(
     deltaGlossaryText: string,
     currentGlossaryText: string,
     posteriorTextOrPrecomputed: string | PosteriorSearchInput
-  ): { filteredText: string; originalCount: number; filteredCount: number } {
+  ): FilterDeltaResult {
     return filterGlossaryDeltaByPosterior(
       deltaGlossaryText,
       currentGlossaryText,
@@ -1126,7 +1043,16 @@ export class AiService {
       chunkResult: string,
       updatedGlossary?: string,
       isFallback?: boolean,
-      stats?: { originalCount: number; filteredCount: number; corruptedCharCount?: number; fallbackReason?: string },
+      stats?: {
+        originalCount: number;
+        filteredCount: number;
+        coreCount?: number;
+        chunkCount?: number;
+        addedEntries?: GlossaryEntry[];
+        silentDrifts?: SilentDriftAlert[];
+        corruptedCharCount?: number;
+        fallbackReason?: string;
+      },
       chunkFootnotes?: Record<string, string>,
       chunkUsage?: TokenUsage
     ) => Promise<void | string>,
@@ -1135,8 +1061,21 @@ export class AiService {
     initialGlossary: string = "",
     fullPosteriorText: string = "",
     internalizedFootnotes: Record<string, FootnoteNode> = {},
-    footnotePool?: FootnotePool
-  ): Promise<{ content: string; glossary: string; translatedFootnotes: Record<string, string>; driftFixes: GlossaryDriftFix[]; corruptedCharCount: number }> {
+    footnotePool?: FootnotePool,
+    options?: {
+      initialGlossaryEntries?: GlossaryEntry[];
+      posteriorBookChunks?: PosteriorChunkInput[];
+      currentChapterIndex?: number;
+    }
+  ): Promise<{
+    content: string;
+    glossary: string;
+    glossaryEntries: GlossaryEntry[];
+    translatedFootnotes: Record<string, string>;
+    driftFixes: GlossaryDriftFix[];
+    silentDrifts: SilentDriftAlert[];
+    corruptedCharCount: number;
+  }> {
     
     const activePool = footnotePool || this.defaultFootnotePool;
     const customChunkSize = this.config.enableProofreading ? 1800 : this.CHUNK_SIZE;
@@ -1149,14 +1088,17 @@ export class AiService {
     const translatedChunks: string[] = [...existingChunks];
     const chapterTranslatedFootnotes: Record<string, string> = {};
     const chapterDriftFixes: GlossaryDriftFix[] = [];
+    const chapterSilentDrifts: SilentDriftAlert[] = [];
     let totalCorruptedChars = 0;
 
-    // Ensure array is large enough
     while (translatedChunks.length < chunks.length) {
         translatedChunks.push("");
     }
 
-    let currentGlossary = initialGlossary;
+    let currentGlossaryEntries: GlossaryEntry[] = options?.initialGlossaryEntries
+      ? options.initialGlossaryEntries.map(e => ({ ...e }))
+      : parseGlossaryEntries(initialGlossary);
+    let currentGlossary = glossaryEntriesToOutputStr(currentGlossaryEntries);
 
     const isCombinedMode = this.config.enableProofreading;
     
@@ -1188,19 +1130,20 @@ export class AiService {
         }
 
         const chunk = chunks[i];
+        const coreEntries = currentGlossaryEntries.filter(isGlossaryEntryCore);
+        const chunkTierEntries = currentGlossaryEntries.filter(e => !isGlossaryEntryCore(e));
+        const coreGlossaryText = glossaryEntriesToOutputStr(coreEntries);
         let glossaryPrompt = "";
         if (this.config.enableGlossary) {
-            if (currentGlossary) {
-                glossaryPrompt = `\n\nCURRENT GLOSSARY:\n${currentGlossary}`;
+            if (coreGlossaryText) {
+                glossaryPrompt = `\n\nCURRENT GLOSSARY:\n${coreGlossaryText}`;
             } else {
                 glossaryPrompt = "\n\nCURRENT GLOSSARY: (Empty)";
             }
         }
 
-        // Keep system prompt prefix stable (append-only glossary) for API Prefix Caching
         const chunkInstruction = `${baseSystemInstruction}${glossaryPrompt}`;
 
-        // Inspect __FN_REF_{id}__ slots in this chunk and prepare dual-channel footnotes via FootnotePool
         const slotIds = Array.from(new Set(extractFootnoteSlots(chunk)));
         const pendingFootnotes: FootnoteNode[] = [];
         const referenceOnlyFootnotes: TranslatedFootnote[] = [];
@@ -1251,7 +1194,22 @@ export class AiService {
             ? `[Note: This is part ${i + 1} of ${chunks.length} of the chapter. Maintain strict terminology and stylistic consistency with previous parts.]\n\n`
             : '';
 
-        const prompt = `${chunkPartNote}Translate the following text into ${targetLanguage}. Return clean paragraph prose without markdown headings or blockquote markers. Preserve every [B1], [B2], ... block ID prefix at the start of its block 1-to-1 in order—never merge, drop, split across blank lines, or reorder blocks.\n\nCONTENT:\n${effectiveChunkPayload}`;
+        const chunkScanParts = [
+            chunk,
+            ...pendingFootnotes.map(fn => fn.plainText || ''),
+            ...referenceOnlyFootnotes.map(fn => fn.originalText || '')
+        ].filter(Boolean);
+        const chunkScanText = chunkScanParts.join('\n');
+
+        let chunkGlossaryBlock = '';
+        if (this.config.enableGlossary && chunkTierEntries.length > 0) {
+            const matchedChunkEntries = matchGlossaryEntriesForChunk(chunkScanText, chunkTierEntries);
+            if (matchedChunkEntries.length > 0) {
+                chunkGlossaryBlock = `CHUNK GLOSSARY:\n${glossaryEntriesToOutputStr(matchedChunkEntries.map(m => m.entry))}\n\n`;
+            }
+        }
+
+        const prompt = `${chunkPartNote}Translate the following text into ${targetLanguage}. Return clean paragraph prose without markdown headings or blockquote markers. Preserve every [B1], [B2], ... block ID prefix at the start of its block 1-to-1 in order—never merge, drop, split across blank lines, or reorder blocks.\n\n${chunkGlossaryBlock}CONTENT:\n${effectiveChunkPayload}`;
 
         try {
             let result = await this.generate(prompt, chunkInstruction, 0.3);
@@ -1311,7 +1269,15 @@ export class AiService {
             }
 
             let deltaGlossary = result.glossary || "";
-            let stats = { originalCount: 0, filteredCount: 0 };
+            let keptDeltaEntries: GlossaryEntry[] = [];
+            let stats: {
+                originalCount: number;
+                filteredCount: number;
+                coreCount?: number;
+                chunkCount?: number;
+                addedEntries?: GlossaryEntry[];
+                silentDrifts?: SilentDriftAlert[];
+            } = { originalCount: 0, filteredCount: 0 };
             
             if (this.config.enableGlossary && currentGlossary) {
                 const driftRes = reconcileGlossaryDrift(finalChunkText, deltaGlossary, currentGlossary, chunkFootnotes);
@@ -1337,6 +1303,15 @@ export class AiService {
                 }
             }
 
+            let chunkSilentDrifts: SilentDriftAlert[] = [];
+            if (this.config.enableGlossary && currentGlossaryEntries.length > 0) {
+                const auditMatches = matchGlossaryEntriesForChunk(chunkScanText, currentGlossaryEntries);
+                chunkSilentDrifts = auditChunkSilentDrift(finalChunkText, chunkFootnotes, auditMatches);
+                if (chunkSilentDrifts.length > 0) {
+                    chapterSilentDrifts.push(...chunkSilentDrifts);
+                }
+            }
+
             if (this.config.enableGlossary && deltaGlossary) {
                 const seenFnKeys = new Set<string>();
                 for (let prev = 0; prev <= i; prev++) {
@@ -1347,15 +1322,28 @@ export class AiService {
                     }
                 }
                 const posteriorChapterFnTexts: string[] = [];
+                const chapterPosteriorChunks: PosteriorChunkInput[] = [];
+                const chapterIdx = options?.currentChapterIndex ?? -1;
                 for (let next = i + 1; next < chunks.length; next++) {
+                    const nextChunkFns: string[] = [];
                     for (const fnId of chunkSlotIds[next]) {
                         const cleanId = fnId.replace(/^fn-/, '');
                         const node = internalizedFootnotes[cleanId] || internalizedFootnotes[fnId] || internalizedFootnotes[`fn-${cleanId}`];
                         if (!node?.plainText) continue;
+                        const normFn = normalizeTextForGlossarySearch(node.plainText);
+                        nextChunkFns.push(normFn);
                         const dedupeKey = node.key || cleanId;
                         if (seenFnKeys.has(dedupeKey)) continue;
                         seenFnKeys.add(dedupeKey);
-                        posteriorChapterFnTexts.push(normalizeTextForGlossarySearch(node.plainText));
+                        posteriorChapterFnTexts.push(normFn);
+                    }
+                    if (options?.posteriorBookChunks !== undefined) {
+                        const combinedNext = nextChunkFns.length > 0
+                            ? `${normalizedChunks[next]}\n${nextChunkFns.join('\n')}`
+                            : normalizedChunks[next];
+                        if (combinedNext.trim()) {
+                            chapterPosteriorChunks.push({ chapterIndex: chapterIdx, text: combinedNext });
+                        }
                     }
                 }
 
@@ -1375,13 +1363,29 @@ export class AiService {
                       ].filter(Boolean).join('\n')
                     : normalizedChunks[i];
 
+                const allPosteriorChunks = options?.posteriorBookChunks !== undefined
+                    ? [...chapterPosteriorChunks, ...options.posteriorBookChunks]
+                    : undefined;
+
+                const useStructuredPosterior = Boolean(allPosteriorChunks && allPosteriorChunks.length > 0);
                 const filterRes = this.filterDeltaByPosterior(deltaGlossary, currentGlossary, {
-                    rawTexts: [rawChapterPosterior, rawFullPosterior],
-                    lowerTexts: [lowerChapterPosterior, lowerFullPosterior],
-                    sourceText: chunkSourceText
+                    rawTexts: useStructuredPosterior ? [] : [rawChapterPosterior, rawFullPosterior],
+                    lowerTexts: useStructuredPosterior ? [] : [lowerChapterPosterior, lowerFullPosterior],
+                    sourceText: chunkSourceText,
+                    ...(allPosteriorChunks !== undefined ? { posteriorChunks: allPosteriorChunks } : {})
                 });
                 deltaGlossary = filterRes.filteredText;
-                stats = { originalCount: filterRes.originalCount, filteredCount: filterRes.filteredCount };
+                keptDeltaEntries = filterRes.keptEntries || parseGlossaryEntries(deltaGlossary);
+                stats = {
+                    originalCount: filterRes.originalCount,
+                    filteredCount: filterRes.filteredCount,
+                    coreCount: filterRes.coreCount,
+                    chunkCount: filterRes.chunkCount,
+                    addedEntries: keptDeltaEntries,
+                    silentDrifts: chunkSilentDrifts
+                };
+            } else if (chunkSilentDrifts.length > 0) {
+                stats.silentDrifts = chunkSilentDrifts;
             }
 
             const chunkCorrupted =
@@ -1394,8 +1398,12 @@ export class AiService {
 
             translatedChunks[i] = finalChunkText;
 
-            if (deltaGlossary) {
-                currentGlossary = this.mergeGlossary(currentGlossary, deltaGlossary);
+            if (keptDeltaEntries.length > 0) {
+                currentGlossaryEntries = mergeGlossaryEntries(currentGlossaryEntries, keptDeltaEntries);
+                currentGlossary = glossaryEntriesToOutputStr(currentGlossaryEntries);
+            } else if (deltaGlossary) {
+                currentGlossaryEntries = mergeGlossaryEntries(currentGlossaryEntries, parseGlossaryEntries(deltaGlossary));
+                currentGlossary = glossaryEntriesToOutputStr(currentGlossaryEntries);
             }
             
             if (onProgress) {
@@ -1410,7 +1418,9 @@ export class AiService {
                     result.usage
                 );
                 if (typeof syncedGlossary === 'string') {
-                    currentGlossary = syncedGlossary;
+                    const parsedSynced = parseGlossaryEntries(syncedGlossary);
+                    currentGlossaryEntries = hydrateGlossaryTiers(parsedSynced, currentGlossaryEntries);
+                    currentGlossary = glossaryEntriesToOutputStr(currentGlossaryEntries);
                 }
             }
         } catch (error) {
@@ -1431,18 +1441,15 @@ export class AiService {
         }
     };
 
-    // 1. Resume from where we left off (sequential)
     const startIndex = existingChunks.length > 0 ? existingChunks.findIndex(c => !c) : 0;
     const start = startIndex === -1 ? existingChunks.length : startIndex;
 
     for (let i = start; i < chunks.length; i++) {
-        // Only process if it's empty OR we haven't reached the end of existing chunks
         if (i >= existingChunks.length || !existingChunks[i]) {
             await translateChunk(i);
         }
     }
 
-    // 2. Explicit retries
     for (const i of indicesToRetry) {
         if (i < chunks.length) {
             await translateChunk(i);
@@ -1452,8 +1459,10 @@ export class AiService {
     return { 
         content: translatedChunks.join('\n\n'),
         glossary: currentGlossary,
+        glossaryEntries: currentGlossaryEntries,
         translatedFootnotes: chapterTranslatedFootnotes,
         driftFixes: chapterDriftFixes,
+        silentDrifts: chapterSilentDrifts,
         corruptedCharCount: totalCorruptedChars
     };
   }

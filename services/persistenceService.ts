@@ -1,12 +1,12 @@
-
 import { Chapter, ProcessingLog, SessionState } from '../types';
 import {
   GlossaryEntry,
+  GlossaryTier,
   glossaryEntriesToRecord,
   normalizeGlossaryKey
 } from '../utils/glossaryUtils';
 
-type StoredGlossaryRecord = string | { value: string; order?: number };
+type StoredGlossaryRecord = string | { value: string; order?: number; tier?: GlossaryTier };
 
 const DB_NAME = 'epub_translator_db';
 const DB_VERSION = 3;
@@ -79,8 +79,6 @@ export class PersistenceService {
     return this.getTransaction(storeName, mode).objectStore(storeName);
   }
 
-  // --- Session Metadata ---
-
   async saveSession(state: SessionState): Promise<void> {
     return new Promise((resolve, reject) => {
       const store = this.getStore(STORES.METADATA, 'readwrite');
@@ -122,14 +120,11 @@ export class PersistenceService {
     });
   }
 
-  // --- Chapters ---
-
   async saveChapters(chapters: Chapter[]): Promise<void> {
     return new Promise((resolve, reject) => {
       const transaction = this.getTransaction(STORES.CHAPTERS, 'readwrite');
       const store = transaction.objectStore(STORES.CHAPTERS);
       
-      // Clear existing chapters first to avoid stale data
       store.clear();
 
       chapters.forEach(chapter => {
@@ -155,23 +150,11 @@ export class PersistenceService {
       const store = this.getStore(STORES.CHAPTERS);
       const request = store.getAll();
       request.onsuccess = () => {
-        // Sort by ID or ensure order if necessary. 
-        // Assuming getAll returns in insertion order for simple keys, but here keys are strings (id).
-        // The caller might need to sort them if order matters and IDs aren't sortable.
-        // However, we usually rely on the array order. 
-        // Let's assume the App handles sorting or we stored them with a sortable key?
-        // Actually, 'id' in Chapter is usually a string ref from EPUB.
-        // To be safe, we might want to store an index, but for now let's trust the caller to re-sort or
-        // we just return what we have. The App.tsx uses chaptersRef.current which is an array.
-        // IndexedDB getAll() returns sorted by key.
-        // If we need original order, we should add an 'index' field to Chapter.
         resolve(request.result || []);
       };
       request.onerror = () => reject(request.error);
     });
   }
-
-  // --- Images ---
 
   async saveImages(images: Record<string, Blob>): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -223,8 +206,6 @@ export class PersistenceService {
     });
   }
 
-  // --- Logs ---
-
   async saveLog(log: ProcessingLog): Promise<void> {
     return new Promise((resolve, reject) => {
       const store = this.getStore(STORES.LOGS, 'readwrite');
@@ -247,8 +228,6 @@ export class PersistenceService {
     });
   }
 
-  // --- Glossary ---
-
   private normalizeGlossaryInput(
     terms: GlossaryEntry[] | Record<string, string>
   ): GlossaryEntry[] {
@@ -261,12 +240,16 @@ export class PersistenceService {
       if (!item || typeof item.key !== 'string') continue;
       const trimmedKey = item.key.trim();
       if (!trimmedKey) continue;
+      const tier = item.tier === 'core' || item.tier === 'chunk' ? item.tier : undefined;
+      const normalizedItem: GlossaryEntry = tier
+        ? { key: trimmedKey, value: item.value, tier }
+        : { key: trimmedKey, value: item.value };
       const existingIdx = indexByExactKey.get(trimmedKey);
       if (existingIdx !== undefined) {
-        deduped[existingIdx] = { key: trimmedKey, value: item.value };
+        deduped[existingIdx] = normalizedItem;
       } else {
         indexByExactKey.set(trimmedKey, deduped.length);
-        deduped.push({ key: trimmedKey, value: item.value });
+        deduped.push(normalizedItem);
       }
     }
     return deduped;
@@ -306,11 +289,14 @@ export class PersistenceService {
             }
 
             let nextOrder = Math.max(maxOrder + 1, existingCount);
-            for (const { key: term, value: translation } of entries) {
+            for (const { key: term, value: translation, tier } of entries) {
                 const lower = normalizeGlossaryKey(term);
                 if (!lower || existingLower.has(lower)) continue;
                 existingLower.add(lower);
-                store.put({ value: translation, order: nextOrder++ }, term);
+                store.put(
+                  { value: translation, order: nextOrder++, ...(tier ? { tier } : {}) },
+                  term
+                );
                 addedCount++;
             }
         };
@@ -332,6 +318,7 @@ export class PersistenceService {
           key: string;
           value: string;
           order: number | undefined;
+          tier: GlossaryTier | undefined;
           cursorIdx: number;
         }> = [];
         let isLegacyUnordered = false;
@@ -346,16 +333,18 @@ export class PersistenceService {
             const rawVal = cursor.value as StoredGlossaryRecord | null | undefined;
             if (typeof rawVal === 'string') {
               isLegacyUnordered = true;
-              rows.push({ key, value: rawVal, order: undefined, cursorIdx: cursorIdx++ });
+              rows.push({ key, value: rawVal, order: undefined, tier: undefined, cursorIdx: cursorIdx++ });
             } else if (rawVal && typeof rawVal === 'object' && typeof rawVal.value === 'string') {
               const hasOrder = typeof rawVal.order === 'number' && Number.isFinite(rawVal.order);
               if (!hasOrder) {
                 isLegacyUnordered = true;
               }
+              const tier = rawVal.tier === 'core' || rawVal.tier === 'chunk' ? rawVal.tier : undefined;
               rows.push({
                 key,
                 value: rawVal.value,
                 order: hasOrder ? rawVal.order : undefined,
+                tier,
                 cursorIdx: cursorIdx++
               });
             }
@@ -372,11 +361,10 @@ export class PersistenceService {
             if (a.order === undefined && b.order === undefined) {
               return a.cursorIdx - b.cursorIdx;
             }
-            // Legacy unordered entries pre-date newly appended ordered entries
             return a.order === undefined ? -1 : 1;
           });
           resolve({
-            entries: rows.map(({ key, value }) => ({ key, value })),
+            entries: rows.map(({ key, value, tier }) => (tier ? { key, value, tier } : { key, value })),
             isLegacyUnordered
           });
         };
@@ -402,7 +390,7 @@ export class PersistenceService {
 
         store.clear();
         entries.forEach((entry, idx) => {
-            store.put({ value: entry.value, order: idx }, entry.key);
+            store.put({ value: entry.value, order: idx, ...(entry.tier ? { tier: entry.tier } : {}) }, entry.key);
         });
 
         transaction.oncomplete = () => resolve();

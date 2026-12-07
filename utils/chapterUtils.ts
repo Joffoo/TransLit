@@ -1,4 +1,6 @@
 import { Chapter } from '../types';
+import { PosteriorChunkInput } from './glossaryUtils';
+import { extractFootnoteSlots } from '../services/footnotePool';
 
 export function isFootnoteSourceChapter(
   chapter: Pick<Chapter, 'isFootnoteSource' | 'classification'>
@@ -47,14 +49,6 @@ export function isChapterNonTranslatable(
   );
 }
 
-/**
- * Builds clean posterior translatable text for glossary filtering at chapter `currentIndex`.
- * - Excludes drained `isFootnoteSource` chapters (e.g. back-of-book Notes files) and any
- *   chapters that will not be translated (`isChapterNonTranslatable(ch, smartSkip)`), so
- *   one-off footnotes from earlier chapters never self-match in back-of-book notes.
- * - Includes both each posterior translatable chapter's body payload and the `plainText`
- *   of its `internalizedFootnotes` (deduplicated by canonical key).
- */
 export function buildPosteriorTextForChapter(
   chapters: Chapter[],
   currentIndex: number,
@@ -88,4 +82,46 @@ export function buildPosteriorTextForChapter(
   }
 
   return parts.join('\n');
+}
+
+export function buildPosteriorChunksForChapter(
+  chapters: Chapter[],
+  currentIndex: number,
+  smartSkip: boolean,
+  splitChunks: (text: string) => string[]
+): PosteriorChunkInput[] {
+  const result: PosteriorChunkInput[] = [];
+  const seenFootnoteKeys = new Set<string>();
+  const start = Math.max(0, currentIndex + 1);
+
+  for (let i = start; i < chapters.length; i++) {
+    const ch = chapters[i];
+    if (!ch || isChapterNonTranslatable(ch, smartSkip)) continue;
+
+    const bodyText = (ch.slottedMarkdown || ch.markdown || '').trim();
+    if (!bodyText) continue;
+
+    const chapterIndex = ch.index ?? i;
+    const chunks = splitChunks(bodyText);
+    const fns = ch.internalizedFootnotes || {};
+
+    for (const chunk of chunks) {
+      const noteTexts: string[] = [];
+      const slotIds = extractFootnoteSlots(chunk);
+      for (const fnId of slotIds) {
+        const cleanId = fnId.replace(/^fn-/, '');
+        const fnNode = fns[cleanId] || fns[fnId] || fns[`fn-${cleanId}`];
+        if (!fnNode?.plainText) continue;
+        const dedupeKey = fnNode.key || `${chapterIndex}:${fnNode.namespaceId || fnNode.originalId}`;
+        if (seenFootnoteKeys.has(dedupeKey)) continue;
+        seenFootnoteKeys.add(dedupeKey);
+        const trimmed = fnNode.plainText.trim();
+        if (trimmed) noteTexts.push(trimmed);
+      }
+      const combined = noteTexts.length > 0 ? `${chunk}\n${noteTexts.join('\n')}` : chunk;
+      result.push({ chapterIndex, text: combined });
+    }
+  }
+
+  return result;
 }

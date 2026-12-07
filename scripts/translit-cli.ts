@@ -34,7 +34,8 @@ import {
   resolveRelativeEpubHref,
   serializeXmlNode
 } from '../utils/domAdapter';
-import { isChapterNonTranslatable, buildPosteriorTextForChapter } from '../utils/chapterUtils';
+import { isChapterNonTranslatable, buildPosteriorTextForChapter, buildPosteriorChunksForChapter } from '../utils/chapterUtils';
+import { GlossaryEntry } from '../utils/glossaryUtils';
 import { ALL_KNOWN_HTML_TAG_NAMES } from '../utils/htmlStructure';
 
 const FORBIDDEN_HARDCODED_HEX = [
@@ -243,7 +244,6 @@ async function extractBookTitleFromOpf(zipBytes: Uint8Array, opfPath: string, fa
       if (text) return text;
     }
   } catch {
-    // fallback
   }
   return fallbackName.replace(/\.epub$/i, '');
 }
@@ -325,7 +325,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     try {
       decoded = decodeURIComponent(href);
     } catch {
-      // keep raw
     }
     const normHref = normalizeEpubFilePath(decoded);
     const entry: ManifestEntry = { el: item, id, href, normHref, mediaType, properties };
@@ -340,7 +339,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     e.properties.split(/\s+/).includes('nav')
   );
 
-  // Extract NCX labels for better matching on title hints
   const tocTitleByNormLower = new Map<string, string>();
   if (ncxEntry) {
     const ncxText = await inZip.file(opfDir + ncxEntry.href)?.async('string');
@@ -428,7 +426,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
   const keptSpineIds = new Set<string>(selectedIds);
   const keptAssetNormLowers = new Set<string>();
 
-  // Collect cross-file footnote targets & assets referenced by selected chapters
   const selectedHtmlEntries: SpineMeta[] = spineMetas.filter((m) => selectedIds.has(m.id));
   const noteFilePattern = /(?:^|\/|_|-)(?:notes?|endnotes?|footnotes?)(?:\d*)?\.(?:xhtml|html|htm)$/i;
   const tocHrefPattern = /(?:^|\/|_|-)(?:toc|contents?|nav)\.(?:xhtml|html|htm)$/i;
@@ -451,7 +448,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
 
       if (/xhtml|html/i.test(targetEntry.mediaType)) {
         if (!allowHtmlNoteTargets || !keepNotes) continue;
-        // Skip links from heading anchors back to Contents/TOC files unless explicitly selected
         if (tocHrefPattern.test(targetEntry.href) || el.closest('h1, h2, h3, h4, h5, h6')) continue;
         const isNoterefLike =
           Boolean(resolved.hash) &&
@@ -485,14 +481,12 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     }
   }
 
-  // Scan assets (CSS/images only — never back-links) in any newly added note chapters
   for (const meta of spineMetas) {
     if (keptSpineIds.has(meta.id) && !selectedIds.has(meta.id)) {
       await scanChapterDeps(meta, false);
     }
   }
 
-  // Always retain CSS stylesheets, fonts, NCX, NAV manifest items
   const keptManifestIds = new Set<string>(keptSpineIds);
   for (const entry of manifestById.values()) {
     const isCss = entry.mediaType === 'text/css' || /\.css$/i.test(entry.href);
@@ -509,7 +503,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     }
   }
 
-  // Prune OPF manifest & spine
   for (const entry of manifestById.values()) {
     if (!keptManifestIds.has(entry.id)) {
       entry.el.remove();
@@ -528,7 +521,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     if (entry) keptXhtmlNormLowers.add(entry.normHref.toLowerCase());
   }
 
-  // Optional --max-blocks <N> & asset referential integrity (strip orphan images when --no-images)
   const maxBlocksRaw = getStringFlag(flags, 'max-blocks');
   const maxBlocks = maxBlocksRaw ? Number(maxBlocksRaw) : 0;
   if (maxBlocksRaw && (!Number.isFinite(maxBlocks) || maxBlocks <= 0)) {
@@ -618,7 +610,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
       const leafEls = sampleDomEngine.collectTranslatableLeafElements(doc.body);
       const lastKept = maxBlocks <= leafEls.length ? leafEls[maxBlocks - 1] : undefined;
       if (lastKept && leafEls.length > maxBlocks) {
-        // Cut cleanly at lastKept in document order, eliminating trailing <figure>, <img>, <section>, etc.
         for (const node of Array.from(doc.body.querySelectorAll('*')).reverse()) {
           if (
             node !== lastKept &&
@@ -635,7 +626,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
 
       stripUnkeptImages(entry, doc.body);
 
-      // Collect cross-file #hash note references remaining in the trimmed body
       for (const a of Array.from(doc.body.querySelectorAll('a[href]'))) {
         const rawHref = a.getAttribute('href') || '';
         if (!rawHref || /^(https?:|mailto:|tel:|data:|javascript:|#)/i.test(rawHref.trim())) continue;
@@ -679,7 +669,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
             li.remove();
           }
         }
-        // Remove empty lists and orphan chapter subheadings before/inside emptied sections
         for (const listEl of Array.from(doc.body.querySelectorAll('ol, ul'))) {
           if (!listEl.querySelector('li')) {
             const prev = listEl.previousElementSibling;
@@ -714,7 +703,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     }
   }
 
-  // Referential integrity sweep across all kept XHTML chapters when --no-images or trimmed assets are omitted
   if (dropImages) {
     for (const id of keptSpineIds) {
       if (trimmedHtmlById.has(id)) continue;
@@ -730,7 +718,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     }
   }
 
-  // Build sliced ZIP archive
   const outZip = new JSZip();
   const mimeContent = (await inZip.file('mimetype')?.async('string')) || 'application/epub+zip';
   outZip.file('mimetype', mimeContent, { compression: 'STORE' });
@@ -810,7 +797,6 @@ async function cmdSample(positionals: string[], flags: Record<string, string | b
     }
   }
 
-  // Ensure mimetype first
   const rawFiles = (outZip as any).files;
   if (rawFiles && rawFiles.mimetype) {
     const reordered: Record<string, any> = { mimetype: rawFiles.mimetype };
@@ -1105,7 +1091,6 @@ async function runEpubQualityAudit(
     if (ch.isFootnoteSource || ch.classification?.disposition === 'system_footnote_source') {
       continue;
     }
-    // Locate exported file in ZIP
     const normSuffix = normalizeEpubFilePath(ch.fileName);
     const matchedPath = Object.keys(outZip.files).find(
       (p) => !outZip.files[p].dir && (p === ch.fileName || normalizeEpubFilePath(p).endsWith(normSuffix))
@@ -1133,7 +1118,6 @@ async function runEpubQualityAudit(
     }
     mergedCount += outDoc.body.querySelectorAll('[data-translit-merged="true"]').length;
 
-    // Check noteref -> aside matching
     const asideIds = new Set(
       Array.from(outDoc.body.querySelectorAll('aside[id]')).map((a) => a.getAttribute('id') || '')
     );
@@ -1147,7 +1131,6 @@ async function runEpubQualityAudit(
       }
     }
 
-    // Check non-aside visible blocks for leaked footnotes, replacement chars, & untranslated English
     const escapedHtmlTagRe = new RegExp(
       `<\\/?(?:${Array.from(ALL_KNOWN_HTML_TAG_NAMES).join('|')})\\b[^>]*>`,
       'i'
@@ -1159,7 +1142,6 @@ async function runEpubQualityAudit(
       if (block.closest('aside')) continue;
       if (block.getAttribute('data-translit-merged') === 'true') continue;
       if (block.classList.contains('bilingual-source')) continue;
-      // Only inspect leaf-like elements so we don't double-count containers
       if (block.querySelector('p, h1, h2, h3, h4, h5, h6, li, blockquote')) continue;
 
       const text = (block.textContent || '').replace(/\s+/g, ' ').trim();
@@ -1396,7 +1378,6 @@ async function cmdRender(positionals: string[], flags: Record<string, string | b
     bookStyleRoles = new StyleClassifier().classifyLocal(bodyHtmls, parsed.cssContents).roles;
   }
 
-  // Re-extract payloads with resolved bookStyleRoles
   const cssProfiles = parseEpubCssProfiles(parsed.cssContents);
   const domEngine = new DomMutationEngine();
   for (const ch of parsed.chapters) {
@@ -1467,7 +1448,6 @@ async function cmdRender(positionals: string[], flags: Record<string, string | b
       }
     }
   } else {
-    // Offline dry-run render: passthrough target chapter or all non-footnote chapters so Pure Heti CSS + DOM roles run
     const targets = previewChapter
       ? [previewChapter]
       : parsed.chapters.filter((c) => !c.isFootnoteSource && !c.isReference);
@@ -1602,7 +1582,6 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
         aiService.classifyBookStyles(cands)
       )).roles;
 
-  // Re-extract payloads with bookStyleRoles
   const cssProfiles = parseEpubCssProfiles(parsed.cssContents);
   const domEngine = new DomMutationEngine();
   for (const ch of parsed.chapters) {
@@ -1645,15 +1624,23 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
 
   const effectiveSystemInstruction = buildEffectiveSystemInstruction(aiCfg);
   let runningGlossary = '';
+  let runningGlossaryEntries: GlossaryEntry[] = [];
   const translatedIndices = new Set<number>();
 
   for (let idx = 0; idx < targetChapters.length; idx++) {
     const ch = targetChapters[idx];
     const fullBookIdx = parsed.chapters.indexOf(ch);
+    const effectiveIdx = fullBookIdx >= 0 ? fullBookIdx : ch.index;
     const posteriorText = buildPosteriorTextForChapter(
       parsed.chapters,
-      fullBookIdx >= 0 ? fullBookIdx : ch.index,
+      effectiveIdx,
       true
+    );
+    const posteriorBookChunks = buildPosteriorChunksForChapter(
+      parsed.chapters,
+      effectiveIdx,
+      true,
+      (txt) => aiService.splitTextIntoChunks(txt, aiCfg.enableProofreading ? 1800 : undefined)
     );
     if (!flags.json) {
       console.log(`Translating [${ch.index}] ${ch.fileName} ("${ch.title}")...`);
@@ -1668,11 +1655,17 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
       runningGlossary,
       posteriorText,
       ch.internalizedFootnotes || {},
-      footnotePool
+      footnotePool,
+      {
+        initialGlossaryEntries: runningGlossaryEntries,
+        posteriorBookChunks,
+        currentChapterIndex: ch.index
+      }
     );
     ch.translatedMarkdown = res.content;
     ch.translatedFootnotes = res.translatedFootnotes;
     if (res.glossary) runningGlossary = res.glossary;
+    if (res.glossaryEntries) runningGlossaryEntries = res.glossaryEntries;
     translatedIndices.add(ch.index);
   }
 
