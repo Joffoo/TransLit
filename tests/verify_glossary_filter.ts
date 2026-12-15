@@ -7,11 +7,10 @@ import {
   reconcileGlossaryDrift
 } from '../utils/glossaryUtils.ts';
 import { buildPosteriorTextForChapter } from '../utils/chapterUtils.ts';
-import { AiService } from '../services/geminiService.ts';
+import { AiService, OpenAiTransportPort } from '../services/geminiService.ts';
 import { AppConfig, Chapter, FootnoteNode } from '../types.ts';
 
 async function runTests() {
-  // 1. Case-insensitive deduplication against currentGlossary and within delta
   {
     const res = filterGlossaryDeltaByPosterior(
       'citadel=堡垒\nCitadel=城堡\nValkyrie=女武神',
@@ -23,7 +22,6 @@ async function runTests() {
     assert.equal(res.filteredCount, 1);
   }
 
-  // 2. Short ASCII word-boundary guard (no false positives from "start", "part", "action")
   {
     const res = filterGlossaryDeltaByPosterior(
       'Art=艺术\nIon=离子\nArc=弧光',
@@ -42,19 +40,15 @@ async function runTests() {
     assert.equal(resExact.filteredCount, 2);
   }
 
-  // 3. Multi-word phrase generic word filtering ("White House" vs "Alexander Pierce")
   {
     const res = filterGlossaryDeltaByPosterior(
       'White House=白宫\nAlexander Pierce=亚历山大·皮尔斯\nDark Forest=黑暗森林',
       '',
       'He painted the house white in the dark forest, and Pierce arrived.'
     );
-    // "White House" does NOT appear contiguously, and both "white" & "house" are generic words.
-    // "Pierce" is distinctive, and "dark forest" appears contiguously.
     assert.equal(res.filteredText, 'Alexander Pierce=亚历山大·皮尔斯\nDark Forest=黑暗森林');
   }
 
-  // 4. Morphological variants without false "cit -> citizen" match
   {
     const forms = generateEnglishSearchForms('cities');
     assert.ok(forms.includes('city'));
@@ -64,11 +58,9 @@ async function runTests() {
       '',
       'Every citizen saw the wolves run.'
     );
-    // "City" must NOT match "citizen"; "Wolf" matches "wolves"; "Running" matches "run"
     assert.equal(noCitizen.filteredText, 'Wolf=狼\nRunning=奔跑');
   }
 
-  // 5. Pre-lowercased multi-slice posterior & empty posterior final-chapter safety & CJK
   {
     const precomputed = filterGlossaryDeltaByPosterior(
       '三体=Three-Body\n面壁者=Wallfacer\n一次性词=Once',
@@ -85,7 +77,6 @@ async function runTests() {
     assert.equal(finalChapter.filteredText, 'EpilogueTerm=尾声词');
   }
 
-  // 7. mergeChunkGlossaries: empty, sparse, deduplication, and legacy format
   {
     assert.equal(mergeChunkGlossaries(undefined), '');
     assert.equal(mergeChunkGlossaries([]), '');
@@ -106,7 +97,6 @@ async function runTests() {
     assert.equal(legacy, 'Alpha=阿尔法\nBeta=贝塔');
   }
 
-  // 8. Tiered posterior thresholds: lowercase common terms need >= 3 occurrences, capitalized proper nouns need >= 1
   {
     const res = filterGlossaryDeltaByPosterior(
       'heroin=海洛因\nrepugnance=反感\ntradeoffs=权衡\nKahneman=卡尼曼\nIVF=体外受精',
@@ -118,13 +108,9 @@ async function runTests() {
         'Kahneman studied decisions with IVF.'
       ].join(' ')
     );
-    // heroin: 2 hits (< 3 -> dropped), repugnance: 2 hits (< 3 -> dropped),
-    // tradeoffs: 3 hits via morphological forms tradeoff/tradeoffs (>= 3 -> kept),
-    // Kahneman & IVF: capitalized proper nouns with 1 hit (>= 1 -> kept)
     assert.equal(res.filteredText, 'tradeoffs=权衡\nKahneman=卡尼曼\nIVF=体外受精');
   }
 
-  // 9. Lowercase multi-word phrase requires >= 3 contiguous hits (no single-word fallback)
   {
     const res = filterGlossaryDeltaByPosterior(
       'black market=黑市\nmoral hazard=道德风险',
@@ -134,14 +120,12 @@ async function runTests() {
     assert.equal(res.filteredText, 'moral hazard=道德风险');
   }
 
-  // 10. Short capitalized entity (2-3 words) vs long phrase (4+ words)
   {
     const resDrop = filterGlossaryDeltaByPosterior(
       'Danny Kahneman=丹尼·卡尼曼\nProceedings of the National Academy of Sciences=《美国国家科学院院刊》\nAmerica: The Jesuit Review=《美国：耶稣会评论》',
       '',
       'Kahneman later wrote about national sciences and an america review.'
     );
-    // Danny Kahneman kept via surname "Kahneman"; 4+ word titles dropped because only isolated words appeared
     assert.equal(resDrop.filteredText, 'Danny Kahneman=丹尼·卡尼曼');
 
     const resAcronym = filterGlossaryDeltaByPosterior(
@@ -155,7 +139,6 @@ async function runTests() {
     );
   }
 
-  // 11. 3-word capitalized person names & case-sensitive component / acronym guards
   {
     const res = filterGlossaryDeltaByPosterior(
       [
@@ -173,12 +156,6 @@ async function runTests() {
         'People debated moral issues and economics separately.'
       ].join(' ')
     );
-    // - Alan Page Fiske: "page" is lowercase/generic/middle word; "Alan" is first name of 3-word name -> DROPPED
-    // - Alvin E. Roth: matched via "Alvin Roth" (First Last) -> KEPT
-    // - John Maynard Keynes: matched via capitalized surname "Keynes" -> KEPT
-    // - World Health Organization: acronym "WHO" must NOT match lowercase "who" -> DROPPED
-    // - Food and Drug Administration: acronym "FDA" matches uppercase "FDA" -> KEPT
-    // - Moral Economics: "moral" & "economics" are lowercase/generic -> DROPPED
     assert.equal(
       res.filteredText,
       [
@@ -188,7 +165,6 @@ async function runTests() {
       ].join('\n')
     );
 
-    // Surname possessive ("Fiske's") IS capitalized and keeps Alan Page Fiske
     const resPossessive = filterGlossaryDeltaByPosterior(
       'Alan Page Fiske=艾伦·佩奇·菲斯克',
       '',
@@ -197,7 +173,6 @@ async function runTests() {
     assert.equal(resPossessive.filteredText, 'Alan Page Fiske=艾伦·佩奇·菲斯克');
   }
 
-  // 12. Full-width <-> half-width ASCII normalization & deduplication (Japanese EPUBs)
   {
     assert.equal(normalizeTextForGlossarySearch('ＡＩとＳＦとｗｅｂ２０２４'), 'AIとSFとweb2024');
 
@@ -206,11 +181,8 @@ async function runTests() {
       'PC=电脑',
       '最近のＡＩ技術はＳＦ小説のようだ。また、train や email には一致しない。'
     );
-    // AI matches full-width ＡＩ; duplicate full-width ＡＩ deduplicated against AI;
-    // SF matches ＳＦ; PC deduplicated against currentGlossary; LINE not present -> dropped.
     assert.equal(res.filteredText, 'AI=人工智能\nSF=科幻');
 
-    // Reverse direction: full-width key against half-width posterior & existing half-width glossary
     const rev = filterGlossaryDeltaByPosterior(
       'ＡＩ=人工智能\nＳＮＳ=社交媒体',
       'AI=已存在',
@@ -219,7 +191,6 @@ async function runTests() {
     assert.equal(rev.filteredText, 'ＳＮＳ=社交媒体');
   }
 
-  // 13. Casing verification against source + posterior catches LLM-capitalized ordinary words
   {
     const sourceText = [
       '# Chapter 4: Alcohol and Drugs',
@@ -251,12 +222,6 @@ async function runTests() {
       posteriorText,
       { sourceText }
     );
-    // - Heroin: sentence-start cap + lowercase -> demoted to >= 3, posterior has 2 -> DROPPED
-    // - Tradeoffs: always lowercase -> demoted to >= 3, posterior has 3 (tradeoff/tradeoffs/tradeoff) -> KEPT
-    // - Cake: always lowercase -> demoted to >= 3, posterior has 1 -> DROPPED
-    // - Black Market: always lowercase -> demoted to >= 3 contiguous, posterior has 2 -> DROPPED
-    // - Kahneman / Roth / IVF: genuine proper nouns / acronym -> KEPT
-    // - Valkyrie: capitalized mid-sentence ("A Valkyrie") in source -> KEPT
     assert.equal(
       res.filteredText,
       [
@@ -269,7 +234,6 @@ async function runTests() {
     );
   }
 
-  // 14. buildPosteriorTextForChapter excludes footnote-source/skippable/reference & includes internalized footnotes
   {
     const makeFn = (id: string, key: string, plainText: string): FootnoteNode => ({
       key,
@@ -339,93 +303,80 @@ async function runTests() {
     assert.equal(posteriorAfterCh1, '', 'Last translatable chapter followed only by Reference/Notes must have empty posterior');
   }
 
-  // 15. AiService.translateContent wires sourceText casing verification & chapter-local posterior footnotes
   {
-    const origFetch = globalThis.fetch;
     let callIdx = 0;
     const mockResponses = [
       '<translation>[B1] 第一块关于蛋糕、卡尼曼和ＡＩ的译文__FN_REF_0-1__。\n\n[FN_DEF:0-1]\n来自艾伦·佩奇·菲斯克的注脚。\n[/FN_DEF]</translation><glossary>Cake=蛋糕\nKahneman=卡尼曼\nAlan Page Fiske=艾伦·佩奇·菲斯克\nAI=人工智能\nSpecialConcept=特殊概念</glossary>',
       '<translation>[B1] 第二块译文__FN_REF_0-2__。\n\n[FN_DEF:0-2]\n特殊概念在后文注脚中出现。\n[/FN_DEF]</translation><glossary></glossary>'
     ];
 
-    (globalThis as any).fetch = async () => ({
-      ok: true,
-      status: 200,
-      headers: new Headers({ 'content-type': 'application/json' }),
-      text: async () =>
-        JSON.stringify({
-          choices: [{ message: { content: mockResponses[callIdx++] || mockResponses[1] } }]
-        })
-    });
+    const transport: OpenAiTransportPort = {
+      async completeChat() {
+        return { content: mockResponses[callIdx++] || mockResponses[1] };
+      },
+      async listModels() {
+        return [];
+      }
+    };
 
-    try {
-      const cfg: AppConfig = {
-        apiKey: 'test-key',
-        baseUrl: 'https://mock.local/v1',
-        modelName: 'mock-model',
-        sourceLanguage: 'English',
-        additionalContext: '',
-        enableProofreading: false,
-        useRecommendedPrompts: false,
-        smartSkip: true,
-        enableGlossary: true
-      };
-      const ai = new AiService(cfg);
-      const chunk1 = `${'A'.repeat(2400)} We bought a cake and met Kahneman about AI__FN_REF_0-1__.`;
-      const chunk2 = `${'B'.repeat(2400)} Later, a cake appeared once, Kahneman spoke, and ＡＩ evolved__FN_REF_0-2__.`;
-      const content = `${chunk1}\n\n${chunk2}`;
-      const internalized: Record<string, FootnoteNode> = {
-        '0-1': {
-          key: 'notes#1',
-          sourceFile: 'notes.xhtml',
-          originalId: '1',
-          namespaceId: '0-1',
-          label: '1',
-          html: '<p>Alan Page Fiske wrote on page 10.</p>',
-          plainText: 'Alan Page Fiske wrote on page 10.',
-          paragraphs: ['Alan Page Fiske wrote on page 10.'],
-          referencedByChapters: [0]
-        },
-        '0-2': {
-          key: 'notes#2',
-          sourceFile: 'notes.xhtml',
-          originalId: '2',
-          namespaceId: '0-2',
-          label: '2',
-          html: '<p>See SpecialConcept in appendix.</p>',
-          plainText: 'See SpecialConcept in appendix.',
-          paragraphs: ['See SpecialConcept in appendix.'],
-          referencedByChapters: [0]
-        }
-      };
+    const cfg: AppConfig = {
+      apiKey: 'test-key',
+      baseUrl: 'https://mock.local/v1',
+      modelName: 'mock-model',
+      sourceLanguage: 'English',
+      additionalContext: '',
+      enableProofreading: false,
+      useRecommendedPrompts: false,
+      smartSkip: true,
+      enableGlossary: true
+    };
+    const ai = new AiService(cfg, undefined, undefined, { transport });
+    const chunk1 = `${'A'.repeat(2400)} We bought a cake and met Kahneman about AI__FN_REF_0-1__.`;
+    const chunk2 = `${'B'.repeat(2400)} Later, a cake appeared once, Kahneman spoke, and ＡＩ evolved__FN_REF_0-2__.`;
+    const content = `${chunk1}\n\n${chunk2}`;
+    const internalized: Record<string, FootnoteNode> = {
+      '0-1': {
+        key: 'notes#1',
+        sourceFile: 'notes.xhtml',
+        originalId: '1',
+        namespaceId: '0-1',
+        label: '1',
+        html: '<p>Alan Page Fiske wrote on page 10.</p>',
+        plainText: 'Alan Page Fiske wrote on page 10.',
+        paragraphs: ['Alan Page Fiske wrote on page 10.'],
+        referencedByChapters: [0]
+      },
+      '0-2': {
+        key: 'notes#2',
+        sourceFile: 'notes.xhtml',
+        originalId: '2',
+        namespaceId: '0-2',
+        label: '2',
+        html: '<p>See SpecialConcept in appendix.</p>',
+        plainText: 'See SpecialConcept in appendix.',
+        paragraphs: ['See SpecialConcept in appendix.'],
+        referencedByChapters: [0]
+      }
+    };
 
-      const res = await ai.translateContent(
-        content,
-        'Chinese (Simplified)',
-        'System',
-        undefined,
-        [],
-        [],
-        '',
-        'Turn to page 99 for more details.',
-        internalized
-      );
+    const res = await ai.translateContent(
+      content,
+      'Chinese (Simplified)',
+      'System',
+      undefined,
+      [],
+      [],
+      '',
+      'Turn to page 99 for more details.',
+      internalized
+    );
 
-      // Cake (lowercase in source, only 1 hit in posterior) -> DROPPED
-      // Alan Page Fiske (only in chunk 0's own footnote + "page" lowercase in posterior) -> DROPPED
-      // Kahneman (capitalized proper noun in chunk 2) -> KEPT
-      // AI (matches full-width ＡＩ in chunk 2) -> KEPT
-      // SpecialConcept (matches chunk 2's chapter-local internalized footnote 0-2) -> KEPT
-      assert.equal(
-        res.glossary,
-        'Kahneman=卡尼曼\nAI=人工智能\nSpecialConcept=特殊概念'
-      );
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    assert.equal(
+      res.glossary,
+      'Kahneman=卡尼曼\nAI=人工智能\nSpecialConcept=特殊概念'
+    );
   }
 
-  // 16. 3-word organizations: case-sensitive acronym support & institutional generic-word guard
   {
     const resKeep = filterGlossaryDeltaByPosterior(
       [
@@ -455,11 +406,9 @@ async function runTests() {
       '',
       'PART II: WHO WE ARE\nThe National Health Service discussed who leads the Organization.'
     );
-    // "WHO" inside ALL-CAPS heading run "WHO WE ARE" + generic "Service"/"Organization" must NOT keep either org
     assert.equal(resDropGenericAndAllCaps.filteredText, '');
   }
 
-  // 17. 4-word person names with generational/degree suffixes (Jr., PhD) vs non-suffixed titles
   {
     const res = filterGlossaryDeltaByPosterior(
       [
@@ -482,7 +431,6 @@ async function runTests() {
       ].join('\n')
     );
 
-    // Generic surname "King" alone must NOT keep "Martin Luther King Jr."
     const resGenericKing = filterGlossaryDeltaByPosterior(
       'Martin Luther King Jr.=马丁·路德·金',
       '',
@@ -491,7 +439,6 @@ async function runTests() {
     assert.equal(resGenericKing.filteredText, '');
   }
 
-  // 18. Hyphenated Title-Case demotion, multi-word plural matching, and plain Title-Case heading guard
   {
     const res = filterGlossaryDeltaByPosterior(
       [
@@ -516,15 +463,9 @@ async function runTests() {
         ].join('\n')
       }
     );
-    // - Self-Interest & Cost-Benefit: hyphenated ordinary words demoted to >= 3, only 1 hit -> DROPPED
-    // - AI-Powered: contains acronym "AI", not simple Title-Case -> KEPT
-    // - Black Markets: demoted to >= 3, matches 3x "black market" via phrase plural forms -> KEPT
-    // - Kidney Exchanges: demoted to >= 3, only 1x "kidney exchange" -> DROPPED
-    // - Heroin: plain Title-Case heading "Chapter 4: Alcohol and Heroin" ignored -> demoted, 1 hit -> DROPPED
     assert.equal(res.filteredText, 'AI-Powered=AI驱动\nBlack Markets=黑市');
   }
 
-  // 19. Width-normalized deduplication in mergeChunkGlossaries & drift detection in reconcileGlossaryDrift
   {
     assert.equal(
       mergeChunkGlossaries(['AI=人工智能\nSF=科幻', 'ＡＩ=人工知能\nＳＮＳ=社交媒体']),

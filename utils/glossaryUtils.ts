@@ -1,3 +1,5 @@
+import { getFootnoteProtectedSegmentPattern } from '../services/footnotePool';
+
 export type GlossaryTier = 'core' | 'chunk';
 
 export interface GlossaryEntry {
@@ -1450,8 +1452,19 @@ export function auditChunkSilentDrift(
   return alerts;
 }
 
-const PROTECTED_REPLACE_SEGMENT_RE =
-  /(```[\s\S]*?```|`[^`\n]+`|!\[[^\]]*\]\([^)]+\)|\]\([^)\s]+\)|(?<=[\u4e00-\u9fff])(?:<\/(?:b|strong|i|em|span|u|mark)>|\s)*[（(][A-Za-z0-9][A-Za-z0-9\s\-'.]{0,40}[)）]|<[^>]+>|\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\}|__FN_REF_[A-Za-z0-9_-]+__|\[\^[^\]]+\]|(?:\[|【)\s*FN_DEF[:：][\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|$))/g;
+let cachedProtectedReplaceSegmentRe: RegExp | null = null;
+
+function getProtectedReplaceSegmentRe(): RegExp {
+  if (!cachedProtectedReplaceSegmentRe) {
+    const nonFootnoteSource =
+      '```[\\s\\S]*?```|`[^`\\n]+`|!\\[[^\\]]*\\]\\([^)]+\\)|\\]\\([^)\\s]+\\)|(?<=[\\u4e00-\\u9fff])(?:<\\/(?:b|strong|i|em|span|u|mark)>|\\s)*[（(][A-Za-z0-9][A-Za-z0-9\\s\\-\'.]{0,40}[)）]|<[^>]+>';
+    cachedProtectedReplaceSegmentRe = new RegExp(
+      `(${nonFootnoteSource}|${getFootnoteProtectedSegmentPattern()})`,
+      'g'
+    );
+  }
+  return cachedProtectedReplaceSegmentRe;
+}
 
 function hasAcronymInSingleRaw(upperRe: RegExp, target: string): boolean {
   if (!target) return false;
@@ -2063,8 +2076,9 @@ export function safeReplaceKeyword(
     ? new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmedOld)}(?![A-Za-z0-9])`, flags)
     : new RegExp(escapeRegExp(oldWord), flags);
 
-  PROTECTED_REPLACE_SEGMENT_RE.lastIndex = 0;
-  let match = PROTECTED_REPLACE_SEGMENT_RE.exec(content);
+  const protectedSegmentRe = getProtectedReplaceSegmentRe();
+  protectedSegmentRe.lastIndex = 0;
+  let match = protectedSegmentRe.exec(content);
   if (match === null) {
     let count = 0;
     const replacedText = content.replace(regex, () => {
@@ -2089,7 +2103,7 @@ export function safeReplaceKeyword(
     }
     parts.push(match[0]);
     lastIndex = match.index + match[0].length;
-    match = PROTECTED_REPLACE_SEGMENT_RE.exec(content);
+    match = protectedSegmentRe.exec(content);
   }
 
   const trailingProse = content.substring(lastIndex);

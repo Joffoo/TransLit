@@ -17,19 +17,44 @@ import {
 } from '../utils/domAdapter';
 import { FootnoteResolver } from './footnoteResolver';
 import { PageClassifier } from './pageClassifier';
-import { stripLeakedFootnoteDefinitions, validateAndRepairSlots } from './footnotePool';
+import {
+  encodeFootnoteSlotsForMarkdown,
+  extractAllFootnoteSlotIds,
+  extractAndStripInlineFootnoteProtocol,
+  replaceFootnoteSlotTokens,
+  stripFootnoteWireEnvelopes,
+  validateAndRepairSlots
+} from './footnotePool';
 import {
   DomMutationEngine,
-  CssClassProfile,
-  EXCLUDED_PSEUDO_HEADING_CLASSES,
-  parseEpubCssProfiles,
   resolveLeafHeadingAnalysis,
-  applyHetiTextTypography,
   restoreHeadingPrefixesFromSource,
   buildFootnoteAsideHtml,
   getCleanElementText
 } from './domMutationEngine';
+import {
+  CssClassProfile,
+  parseEpubCssProfiles,
+  applyHetiTextTypography,
+  NOTE_ICON_BASE64,
+  EPUB3_POPUP_FOOTNOTE_CSS,
+  HETI_SERIF_FONT_STACK,
+  BILINGUAL_EPUB_CSS,
+  CHINESE_TYPOGRAPHY_ENHANCEMENT_CSS,
+  buildAdaptiveChineseTypographyCss,
+  stripInlineFontFamilyForChineseEpub
+} from './epubTypography';
 import { detectBookLanguage, LanguageDetectionSource } from './languageDetectionService';
+
+export {
+  NOTE_ICON_BASE64,
+  EPUB3_POPUP_FOOTNOTE_CSS,
+  HETI_SERIF_FONT_STACK,
+  BILINGUAL_EPUB_CSS,
+  CHINESE_TYPOGRAPHY_ENHANCEMENT_CSS,
+  buildAdaptiveChineseTypographyCss,
+  stripInlineFontFamilyForChineseEpub
+};
 
 const mathExtension = {
   extensions: [
@@ -117,987 +142,6 @@ const escapeXml = (unsafe: any): string => {
     }
   });
 };
-
-export const NOTE_ICON_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAAuElEQVR4nM1VywnAIAz11HG8uYUbePHgGO7aUSyFFMSm5sVqaeChB3kxefkY8wezITobYrIhZsJ5d29JNyLbbYjlATu92bTkXiDmHHmUPCmIWyTk56PkF/hIKOeatPTSddeExHpLfiFzDsTfn4ZG0ZI7hLg9BbjagVg5takrqpf/nsE6IAIPRJDhFA1qkGCRB6qo3IbhpCbjy/SrRls7KszqYadpOqhyBCfrFk6jyZqVyTibv/Rn2QG/v+KfstxrygAAAABJRU5ErkJggg==';
-
-export const EPUB3_POPUP_FOOTNOTE_CSS = `
-  /* EPUB 3 Native Popup Footnotes & Universal Reader Fallback (WeRead, Apple Books, Duokan) */
-  a.noteref, a.duokan-footnote, a.footnote {
-    display: inline !important;
-    color: inherit;
-    opacity: 0.78;
-    text-decoration: none !important;
-    border: none !important;
-    border-bottom: none !important;
-    outline: none !important;
-    font-size: 0.85em;
-    line-height: 1 !important;
-    padding: 0 1px !important;
-    margin: 0 !important;
-    cursor: pointer;
-    vertical-align: baseline;
-    -webkit-tap-highlight-color: transparent;
-  }
-  a.noteref:focus, a.noteref:active, a.noteref:hover,
-  .qqreader-footnote:focus, .qqreader-footnote:active {
-    outline: none !important;
-    border: none !important;
-    box-shadow: none !important;
-  }
-  a.noteref sup, a.duokan-footnote sup, a.footnote sup {
-    font-size: 0.85em;
-    vertical-align: super;
-    line-height: 0;
-  }
-  /* WeChat Reading (qqreader) native footnote icon popup style - strict inline placement */
-  img.qqreader-footnote, .qqreader-footnote {
-    display: inline-block !important;
-    width: 0.9em !important;
-    height: 0.9em !important;
-    max-width: 0.9em !important;
-    max-height: 0.9em !important;
-    margin: 0 0.12em !important;
-    padding: 0 !important;
-    border: none !important;
-    border-bottom: none !important;
-    outline: none !important;
-    box-shadow: none !important;
-    vertical-align: 0.05em !important;
-    cursor: pointer;
-  }
-  aside.footnote-popup, aside.duokan-footnote-content, aside.footnote-content {
-    display: block;
-    margin-top: 1.5em;
-    padding-top: 0.75em;
-    border-top: 1px dashed rgba(128, 128, 128, 0.32);
-    font-size: 0.9em;
-    line-height: 1.6;
-    color: inherit;
-    opacity: 0.80;
-  }
-  aside.footnote-popup p.footnote-content, .duokan-footnote-item {
-    text-indent: 0;
-    margin: 0.4em 0;
-    text-align: justify;
-  }
-  a.footnote-backref {
-    color: inherit;
-    font-weight: 700;
-    margin-right: 0.4em;
-    text-decoration: none;
-    border-bottom: none;
-  }
-  .translit-zero-offset-placeholder {
-    margin: 3em 1em;
-    padding: 1.5em;
-    border: 1px dashed rgba(128, 128, 128, 0.32);
-    color: inherit;
-    opacity: 0.75;
-    font-size: 0.9em;
-    text-align: center;
-  }
-`;
-
-export const HETI_SERIF_FONT_STACK =
-  '"Heti Song", "Songti SC", "STSong", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif SC", "Noto Serif CJK SC", "SimSun", "PMingLiU", serif';
-
-const HETI_KAI_FONT_STACK =
-  '"Kaiti SC", "STKaiti", "KaiTi", "楷体", "SimKai", "BiauKai", "FZKai-Z03S", "DK-Kaiti", "LXGW WenKai", "FangSong", "STFangsong", serif';
-
-const STATIC_HEADING_CLASSES = [
-  'sec1-titlea',
-  'sec1-title',
-  'sec2-titlea',
-  'sec2-title',
-  'sec3-titlea',
-  'part-title',
-  'fm-title',
-  'bm-title1a',
-  'bm-title1',
-  'bm-title',
-  'top',
-  'top-int',
-  'top-int1',
-  'book-title',
-  'book-subtitle',
-  'half-title',
-  'halftitle',
-  'chap-title',
-  'chapter-title',
-  'title1',
-  'title2',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'authorleft'
-];
-
-const STATIC_ZERO_INDENT_ALIGN_CLASSES = [
-  'book-author',
-  'aut',
-  'caption',
-  'figcaption',
-  'image',
-  'image1',
-  'fig',
-  'flush-right',
-  'textcenter',
-  'textright',
-  'center',
-  'right',
-  'dedication',
-  'epigraph',
-  'copyright',
-  'cotx',
-  'cotx1',
-  'line'
-];
-
-const STATIC_HANGING_OR_SPECIAL_NO_INDENT_CLASSES = [
-  'bib',
-  'bib1',
-  'hang',
-  'ind',
-  'inda',
-  'toc',
-  'toc1',
-  'toc2',
-  'toc2a',
-  'footnote-content',
-  'duokan-footnote-item',
-  'bilingual-source',
-  'bilingual-heading'
-];
-
-export function buildAdaptiveChineseTypographyCss(
-  originalCssTexts?: string[],
-  bookStyleRoles?: BookStyleRoleMap,
-  precomputedProfiles?: Map<string, CssClassProfile>
-): string {
-  const hasProvidedCss = Array.isArray(originalCssTexts);
-  const profiles: Map<string, CssClassProfile> = precomputedProfiles
-    ? precomputedProfiles
-    : hasProvidedCss
-      ? parseEpubCssProfiles(originalCssTexts)
-      : new Map<string, CssClassProfile>();
-
-  const italicSelectors = new Set<string>(['em', 'i', 'cite']);
-  const boldSelectors = new Set<string>(['strong', 'b']);
-  const dropcapSelectors = new Set<string>(['[data-translit-role="dropcap"]']);
-
-  if (!hasProvidedCss) {
-    italicSelectors.add('.calibre5');
-    italicSelectors.add('.calibre8');
-  } else {
-    for (const [cls, profile] of profiles.entries()) {
-      const mapped = bookStyleRoles?.[cls];
-      if (mapped) {
-        if (mapped.role === 'emphasis') {
-          italicSelectors.add(`.${cls}`);
-        } else if (
-          mapped.role === 'strong' ||
-          mapped.weight === 'bold' ||
-          (profile.fontWeight === 'bold' &&
-            (mapped.role === 'callout' ||
-              mapped.role === 'body' ||
-              mapped.role === 'attribution' ||
-              mapped.role === 'meta'))
-        ) {
-          boldSelectors.add(`.${cls}`);
-        } else if (mapped.role === 'dropcap') {
-          dropcapSelectors.add(`.${cls}`);
-        }
-        continue;
-      }
-
-      if (/dropcap|stickupcap|initial|firstletter/i.test(cls)) {
-        dropcapSelectors.add(`.${cls}`);
-        continue;
-      }
-
-      if (
-        profile.fontStyle === 'italic' &&
-        profile.fontWeight !== 'bold' &&
-        (profile.fontSizeEm === undefined || profile.fontSizeEm < 1.15) &&
-        !/title|head|h[1-6]/i.test(cls)
-      ) {
-        italicSelectors.add(`.${cls}`);
-      } else if (
-        profile.fontWeight === 'bold' &&
-        (profile.fontSizeEm === undefined || profile.fontSizeEm < 1.15) &&
-        !/title|head|h[1-6]|cn|ct|fmbm_head/i.test(cls)
-      ) {
-        boldSelectors.add(`.${cls}`);
-      }
-    }
-  }
-
-  const headingSelectors = new Set<string>(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']);
-  for (const cls of STATIC_HEADING_CLASSES) {
-    headingSelectors.add(`.${cls}`);
-  }
-
-  const dynamicHeadingNotRoles =
-    ':not([data-translit-role="body"]):not([data-translit-role="center"]):not([data-translit-role="right"]):not([data-translit-role="epigraph"]):not([data-translit-role="quote-line"]):not([data-translit-role="callout"]):not([data-translit-role="verse"]):not([data-translit-role="attribution"]):not([data-translit-role="meta"]):not([data-translit-role="hanging"]):not([data-translit-role="caption"])';
-
-  const zeroIndentAlignClasses = new Set<string>(STATIC_ZERO_INDENT_ALIGN_CLASSES);
-  const noIndentClasses = new Set<string>([
-    ...STATIC_HEADING_CLASSES,
-    ...STATIC_ZERO_INDENT_ALIGN_CLASSES,
-    ...STATIC_HANGING_OR_SPECIAL_NO_INDENT_CLASSES
-  ]);
-
-  if (bookStyleRoles) {
-    for (const [cls, mapped] of Object.entries(bookStyleRoles)) {
-      if (mapped.scope === 'inline' || mapped.role === 'ignore') continue;
-      if (
-        mapped.role === 'h1' ||
-        mapped.role === 'h2' ||
-        mapped.role === 'h3' ||
-        mapped.role === 'h4'
-      ) {
-        headingSelectors.add(`.${cls}${dynamicHeadingNotRoles}`);
-        noIndentClasses.add(cls);
-      } else if (mapped.role === 'body') {
-        if (mapped.indent === 'none' || mapped.align === 'center' || mapped.align === 'right') {
-          noIndentClasses.add(cls);
-          zeroIndentAlignClasses.add(cls);
-        }
-      } else {
-        noIndentClasses.add(cls);
-        if (
-          mapped.role === 'kicker' ||
-          mapped.role === 'subtitle' ||
-          mapped.role === 'epigraph' ||
-          mapped.role === 'attribution' ||
-          mapped.role === 'callout' ||
-          mapped.role === 'caption' ||
-          mapped.role === 'meta' ||
-          mapped.role === 'divider' ||
-          mapped.align === 'center' ||
-          mapped.align === 'right'
-        ) {
-          zeroIndentAlignClasses.add(cls);
-        }
-      }
-    }
-  }
-
-  for (const [cls, profile] of profiles.entries()) {
-    const mapped = bookStyleRoles?.[cls];
-    if (mapped && mapped.role !== 'ignore') {
-      continue;
-    }
-
-    const isHangingIndent = profile.textIndentEm !== undefined && profile.textIndentEm < 0;
-    const isCenterOrRight = profile.textAlign === 'center' || profile.textAlign === 'right';
-    const isZeroIndentSectionOpener =
-      profile.textIndentEm === 0 && (profile.marginTopEm ?? 0) >= 2.0;
-    const isExcludedPseudoHeading = EXCLUDED_PSEUDO_HEADING_CLASSES.test(cls);
-    const isVisualPseudoHeading =
-      !isHangingIndent &&
-      !isExcludedPseudoHeading &&
-      !profile.isInlineOnly &&
-      profile.fontSizeEm !== undefined &&
-      profile.fontSizeEm >= 1.15;
-
-    if (isHangingIndent) {
-      noIndentClasses.add(cls);
-    } else if (isVisualPseudoHeading) {
-      headingSelectors.add(`.${cls}${dynamicHeadingNotRoles}`);
-      noIndentClasses.add(cls);
-    } else if (isCenterOrRight) {
-      zeroIndentAlignClasses.add(cls);
-      noIndentClasses.add(cls);
-    } else if (isZeroIndentSectionOpener || (profile.fontWeight === 'bold' && profile.textIndentEm === 0)) {
-      noIndentClasses.add(cls);
-    }
-  }
-
-  const notChain = Array.from(noIndentClasses)
-    .map((cls) => `:not(.${cls})`)
-    .join('');
-  const headingSelectorList = Array.from(headingSelectors).join(',\n  ');
-  const zeroIndentSelectorList = Array.from(zeroIndentAlignClasses)
-    .map((cls) => `.${cls}`)
-    .join(',\n  ');
-  const italicSelectorList = Array.from(italicSelectors).join(', ');
-  const boldSelectorList = Array.from(boldSelectors).join(', ');
-  const dropcapSelectorList = Array.from(dropcapSelectors).join(', ');
-
-  return `
-  /* TransLit Chinese Bookish Typography Enhancement (Pure Heti + CLREQ Monochrome Preset) */
-  body, .calibre {
-    /* Leave body font-family undeclared so e-readers (NeoReader, Apple Books, Kindle, WeRead) apply user-selected fonts without "Replace All Fonts". */
-    font-size: 100%;
-    line-height: 1.8;
-    text-align: justify;
-    text-justify: inter-ideograph;
-    line-break: strict;
-    word-break: normal;
-    overflow-wrap: break-word;
-    hanging-punctuation: allow-end;
-    text-spacing-trim: space-first;
-    text-autospace: normal;
-    -webkit-font-smoothing: antialiased;
-    margin: 0;
-    padding: 0;
-  }
-
-  /* Semantic Headings & Publisher Pseudo-Headings */
-  ${headingSelectorList},
-  [data-translit-role="h1"], [data-translit-role="h2"],
-  [data-translit-role="h3"], [data-translit-role="h4"] {
-    font-weight: 700;
-    color: inherit;
-    line-height: 1.45;
-    text-align: left;
-    text-indent: 0 !important;
-    page-break-after: avoid;
-    break-after: avoid;
-  }
-  h1 a, h2 a, h3 a, h4 a,
-  [data-translit-role="h1"] a, [data-translit-role="h2"] a,
-  [data-translit-role="h3"] a, [data-translit-role="h4"] a {
-    color: inherit !important;
-    text-decoration: none !important;
-  }
-  h1, [data-translit-role="h1"] {
-    font-size: 1.45em;
-    letter-spacing: 0.04em;
-    margin: 1.8em 0 0.85em;
-  }
-  h2, [data-translit-role="h2"] {
-    font-size: 1.22em;
-    margin: 1.5em 0 0.65em;
-  }
-  h3, [data-translit-role="h3"] {
-    font-size: 1.08em;
-    margin: 1.25em 0 0.5em;
-  }
-  h4, h5, h6, [data-translit-role="h4"] {
-    font-size: 1em;
-    margin: 1.1em 0 0.4em;
-  }
-  [data-translit-role="kicker"] {
-    font-size: 0.88em;
-    font-weight: 600;
-    letter-spacing: 0.12em;
-    color: inherit;
-    opacity: 0.72;
-    margin: 1.8em 0 0.25em;
-    text-indent: 0 !important;
-    page-break-after: avoid;
-    break-after: avoid;
-  }
-  [data-translit-role="subtitle"] {
-    font-family: ${HETI_KAI_FONT_STACK};
-    font-size: 1.05em;
-    font-weight: 400;
-    color: inherit;
-    opacity: 0.78;
-    margin: -0.35em 0 1.2em;
-    text-indent: 0 !important;
-    page-break-after: avoid;
-    break-after: avoid;
-  }
-
-  /* Chapter Title Tables (e.g. Calibre table.title1 / table.title2) */
-  [data-translit-role="title-table"], table.title1, table.title2 {
-    width: 100%;
-    border-collapse: collapse;
-    margin: 1.5em 0 1.4em;
-    border: none;
-  }
-  [data-translit-role="title-num-empty"] {
-    display: none !important;
-  }
-  [data-translit-role="title-num"], table.title1 td.bor1, table.title2 td.bor1,
-  table.title1 td.bor, table.title2 td.bor {
-    border: none;
-    border-right: 2px solid rgba(128, 128, 128, 0.45);
-    padding: 0 0.65em 0 0;
-    font-weight: 700;
-    font-size: 1.45em;
-    line-height: 1.4;
-    color: inherit;
-    vertical-align: middle;
-    width: auto;
-    white-space: nowrap;
-    text-align: right;
-    text-indent: 0 !important;
-  }
-  [data-translit-role="title-table"] td:last-child,
-  table.title1 td:last-child, table.title2 td:last-child {
-    border: none;
-    padding: 0 0 0 0.75em;
-    text-align: left;
-    vertical-align: middle;
-  }
-  [data-translit-role="title-num-empty"] + td:last-child {
-    padding-left: 0 !important;
-  }
-  [data-translit-role="title-table"] [data-translit-role="h1"],
-  table.title1 td.top, table.title2 td.top {
-    font-size: 1.45em !important;
-    font-weight: 700;
-    line-height: 1.4;
-    margin: 0 !important;
-    color: inherit;
-  }
-  [data-translit-role="title-table"] [data-translit-role="h1"] small,
-  table.title1 td.top small, table.title2 td.top small {
-    font-size: 1em !important;
-  }
-  [data-translit-role="title-table"] [data-translit-role="h2"],
-  [data-translit-role="title-table"] .top-int1 {
-    font-size: 1.05em !important;
-    font-weight: 600;
-    line-height: 1.5;
-    margin: 0.35em 0 0 !important;
-    color: inherit;
-    opacity: 0.78;
-  }
-  [data-translit-role="title-table"] i,
-  [data-translit-role="title-table"] em {
-    font-family: inherit !important;
-    font-style: normal;
-  }
-
-  /* Preserve non-indented centered, right-aligned, caption, and signature blocks */
-  ${zeroIndentSelectorList},
-  [data-translit-role="center"], [data-translit-role="right"],
-  [data-translit-role="attribution"], [data-translit-role="caption"],
-  [data-translit-role="divider"], [data-translit-role="meta"],
-  [data-translit-role="callout"] {
-    text-indent: 0 !important;
-  }
-  [data-translit-role="center"] {
-    text-align: center !important;
-    margin: 1.1em 0;
-  }
-  [data-translit-role="center"] + [data-translit-role="center"] {
-    margin-top: 0.35em;
-  }
-  [data-translit-role="right"], [data-translit-role="attribution"] {
-    text-align: right !important;
-    font-family: ${HETI_KAI_FONT_STACK};
-    font-size: 0.9em;
-    color: inherit;
-    opacity: 0.78;
-    margin: 0.45em 0 1.2em;
-  }
-  [data-translit-role="epigraph"] {
-    font-family: ${HETI_KAI_FONT_STACK};
-    font-size: 0.94em;
-    color: inherit;
-    opacity: 0.85;
-    margin: 1.2em 1.8em;
-    line-height: 1.75;
-    text-indent: 0 !important;
-  }
-  [data-translit-role="verse"] {
-    font-family: ${HETI_KAI_FONT_STACK};
-    font-size: 0.95em;
-    color: inherit;
-    line-height: 1.7;
-    text-align: left !important;
-    padding-left: 2em !important;
-    text-indent: -2em !important;
-    margin: 0.15em 0;
-  }
-  [data-translit-role="callout"] {
-    font-size: 0.94em;
-    line-height: 1.72;
-    color: inherit;
-    padding: 0.8em 1em;
-    margin: 1.2em 0;
-    border: 1px solid rgba(128, 128, 128, 0.24);
-    background-color: rgba(128, 128, 128, 0.06);
-    text-indent: 0 !important;
-  }
-  [data-translit-role="meta"] {
-    font-size: 0.86em;
-    line-height: 1.62;
-    color: inherit;
-    opacity: 0.76;
-    text-indent: 0 !important;
-    margin: 0.35em 0;
-  }
-  [data-translit-role="hanging"] {
-    padding-left: 2em !important;
-    text-indent: -2em !important;
-    font-size: 0.92em;
-    line-height: 1.7;
-    margin: 0.45em 0;
-    list-style: none !important;
-    list-style-type: none !important;
-  }
-
-  /* Neutralize Western dropcaps for Chinese typography */
-  ${dropcapSelectorList} {
-    float: none !important;
-    font-size: 1em !important;
-    font-weight: inherit !important;
-    line-height: inherit !important;
-    font-variant: normal;
-    margin: 0 !important;
-    padding: 0 !important;
-    vertical-align: baseline !important;
-  }
-
-  /* Chinese Typography Standard: Upright KaiTi/FangSong for italics without fake slanted CJK glyphs */
-  ${italicSelectorList} {
-    font-style: normal;
-    font-family: ${HETI_KAI_FONT_STACK};
-  }
-  [data-translit-role="emphasis"] {
-    font-style: normal;
-    font-family: ${HETI_KAI_FONT_STACK};
-  }
-  ${boldSelectorList}, [data-translit-role="strong"], [data-translit-weight="bold"] {
-    font-weight: 700;
-    color: inherit;
-  }
-  [data-translit-role="code"] {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.88em;
-    background-color: rgba(128, 128, 128, 0.08);
-    padding: 0.1em 0.3em;
-    border-radius: 2px;
-  }
-
-  /* Heti Inline Details: Keep footnote superscripts from inflating line height & offset proper-noun underlines */
-  sup, sub {
-    line-height: 0;
-    font-size: 0.75em;
-    vertical-align: baseline;
-    position: relative;
-  }
-  sup { top: -0.5em; }
-  sub { bottom: -0.25em; }
-  u {
-    text-decoration: underline;
-    text-underline-offset: 0.25em;
-    text-decoration-thickness: 1px;
-  }
-  abbr[title] {
-    text-decoration: underline dotted;
-    text-underline-offset: 0.25em;
-  }
-
-  /* Blockquote & Quote Lines: Pure Heti Upright KaiTi with hairline theme-adaptive border */
-  blockquote {
-    font-style: normal;
-    font-family: ${HETI_KAI_FONT_STACK};
-    font-size: 0.95em !important;
-    color: inherit;
-    margin: 1.4em 0 1.4em 0.8em !important;
-    padding: 0.55em 1em 0.55em 1.15em !important;
-    border: none !important;
-    border-left: 2px solid rgba(128, 128, 128, 0.38) !important;
-    background-color: rgba(128, 128, 128, 0.05);
-  }
-
-  /* Prevent border and box stacking inside nested blockquotes (e.g. Calibre multi-level blockquotes) */
-  blockquote blockquote {
-    font-size: 1em !important;
-    border-left: none !important;
-    background-color: transparent !important;
-    padding: 0 !important;
-    margin: 0.3em 0 0.3em 1em !important;
-  }
-
-  blockquote p {
-    font-family: inherit;
-    font-size: 1em !important;
-    color: inherit;
-    line-height: 1.75;
-    margin: 0.5em 0 !important;
-    text-indent: 2em !important;
-  }
-  blockquote p[data-translit-role="center"],
-  blockquote p[data-translit-align="center"] {
-    text-indent: 0 !important;
-    text-align: center !important;
-  }
-
-  [data-translit-role="quote-line"] {
-    font-style: normal;
-    font-family: ${HETI_KAI_FONT_STACK} !important;
-    font-size: 0.95em !important;
-    font-weight: normal !important;
-    font-variant: normal !important;
-    color: inherit;
-    line-height: 1.75;
-    margin: 0 0 0 0.8em !important;
-    padding: 0.15em 1em 0.15em 1.15em !important;
-    border: none !important;
-    border-left: 2px solid rgba(128, 128, 128, 0.38) !important;
-    background-color: rgba(128, 128, 128, 0.05);
-    text-indent: 0 !important;
-  }
-  [data-translit-role="quote-line"][data-translit-quote-pos="first"] {
-    margin-top: 1.3em !important;
-    padding-top: 0.55em !important;
-  }
-  [data-translit-role="quote-line"][data-translit-quote-pos="last"] {
-    margin-bottom: 1.3em !important;
-    padding-bottom: 0.55em !important;
-  }
-  [data-translit-role="quote-line"][data-translit-quote-pos="single"] {
-    margin-top: 1.3em !important;
-    margin-bottom: 1.3em !important;
-    padding-top: 0.55em !important;
-    padding-bottom: 0.55em !important;
-  }
-  blockquote [data-translit-role="quote-line"] {
-    border-left: none !important;
-    background-color: transparent !important;
-    margin: 0.45em 0 !important;
-    padding: 0 !important;
-    font-size: 1em !important;
-  }
-
-  /* Invert nested emphasis inside KaiTi quote/epigraph/verse blocks back to upright SongTi */
-  blockquote em, blockquote i,
-  [data-translit-role="quote-line"] em, [data-translit-role="quote-line"] i,
-  [data-translit-role="epigraph"] em, [data-translit-role="epigraph"] i,
-  [data-translit-role="verse"] em, [data-translit-role="verse"] i {
-    font-family: ${HETI_SERIF_FONT_STACK} !important;
-    font-style: normal;
-  }
-
-  /* Normalize lists for harmonious CJK reading */
-  ol, ul {
-    font-size: 0.96em !important;
-    line-height: 1.8;
-    margin: 0.9em 0;
-    padding-left: 2em;
-  }
-  ol ol, ol ul, ul ol, ul ul {
-    font-size: 1em !important;
-  }
-  li {
-    line-height: 1.8;
-    margin: 0.3em 0;
-  }
-  li p {
-    text-indent: 0 !important;
-    margin: 0.25em 0;
-  }
-  ol[data-translit-list="none"], ul[data-translit-list="none"] {
-    list-style: none !important;
-    list-style-type: none !important;
-    padding-left: 0 !important;
-  }
-  ol[data-translit-list="none"] > li, ul[data-translit-list="none"] > li,
-  li[data-translit-list="none"], li[data-translit-role="hanging"] {
-    list-style: none !important;
-    list-style-type: none !important;
-  }
-
-  /* Unified Chinese body paragraph indent while protecting headings, centered/right blocks, captions, and hanging indents */
-  p[data-translit-role="body"]:not([data-translit-indent="none"]):not([data-translit-align="center"]):not([data-translit-align="right"]),
-  p:where(${notChain}) {
-    font-size: 1em;
-    text-indent: 2em !important;
-    margin: 0.45em 0;
-    line-height: 1.8;
-    line-break: strict;
-    word-break: normal;
-    overflow-wrap: break-word;
-    hanging-punctuation: allow-end;
-    text-spacing-trim: space-first;
-    text-autospace: normal;
-  }
-
-  /* Orthogonal modifier overrides */
-  [data-translit-align="center"] {
-    text-align: center !important;
-    text-indent: 0 !important;
-  }
-  [data-translit-align="right"] {
-    text-align: right !important;
-    text-indent: 0 !important;
-  }
-  [data-translit-align="left"] {
-    text-align: left !important;
-  }
-  [data-translit-indent="none"] {
-    text-indent: 0 !important;
-  }
-  [data-translit-merged="true"] {
-    display: none !important;
-  }
-
-  /* Data tables, code, captions, dividers & media */
-  [data-translit-role="data-table"] {
-    width: 100%;
-    border-collapse: collapse;
-    margin: 1.4em 0;
-    font-size: 0.92em;
-  }
-  [data-translit-role="data-table"] th, [data-translit-role="data-table"] td {
-    border: 1px solid rgba(128, 128, 128, 0.28);
-    padding: 0.45em 0.75em;
-    text-indent: 0 !important;
-  }
-  [data-translit-role="data-table"] th {
-    background-color: rgba(128, 128, 128, 0.07);
-    font-weight: 700;
-  }
-  [data-translit-role="table-header"] {
-    font-weight: 700;
-    font-size: 0.94em;
-    line-height: 1.6;
-    text-indent: 0 !important;
-    margin: 0.2em 0;
-  }
-  [data-translit-role="table-cell"] {
-    font-size: 0.94em;
-    line-height: 1.6;
-    text-indent: 0 !important;
-    text-align: left;
-    margin: 0.2em 0;
-  }
-  table p, td p, th p {
-    text-indent: 0 !important;
-    line-height: 1.6;
-    margin: 0.2em 0;
-  }
-  pre, code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.88em;
-    background-color: rgba(128, 128, 128, 0.07);
-    border-radius: 3px;
-    text-indent: 0 !important;
-  }
-  pre {
-    padding: 0.75em 1em;
-    overflow-x: auto;
-    line-height: 1.55;
-    margin: 1.1em 0;
-  }
-  code {
-    padding: 0.1em 0.3em;
-  }
-  pre code {
-    padding: 0;
-    background: none;
-  }
-  caption, figcaption, [data-translit-role="caption"] {
-    text-indent: 0 !important;
-    text-align: center !important;
-    font-size: 0.88em;
-    color: inherit;
-    opacity: 0.76;
-    font-family: ${HETI_KAI_FONT_STACK};
-    margin: 0.5em 0 1.3em;
-  }
-  p.line, .line, [data-translit-role="divider"] {
-    text-indent: 0 !important;
-    text-align: center !important;
-    opacity: 0.65;
-    letter-spacing: 0.35em;
-    margin: 1.5em 0;
-  }
-  hr {
-    border: none;
-    border-top: 1px solid rgba(128, 128, 128, 0.28);
-    margin: 1.8em auto;
-    width: 40%;
-  }
-  img, svg:not(.translit-math-svg) {
-    max-width: 100%;
-    height: auto;
-  }
-  .translit-math-svg-inline {
-    display: inline-block;
-    max-width: 100%;
-  }
-  .translit-math-block {
-    display: block;
-    text-align: center;
-    text-indent: 0 !important;
-    margin: 1em auto;
-    max-width: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-  [data-translit-role="math-block"] {
-    text-indent: 0 !important;
-    text-align: center !important;
-    margin: 1em 0;
-  }
-`;
-}
-
-export const BILINGUAL_EPUB_CSS = `
-  /* TransLit Bilingual Paragraph Alignment Styles (Pure Heti + CLREQ Enhanced) */
-  .bilingual-pair {
-    margin-top: 1.4em;
-    margin-bottom: 1.4em;
-  }
-  .bilingual-source {
-    font-family: "Georgia", "Garamond", "Times New Roman", serif;
-    font-size: 0.9em;
-    line-height: 1.55;
-    word-break: normal;
-    overflow-wrap: break-word;
-    color: inherit;
-    opacity: 0.72;
-    margin-top: 0.2em;
-    margin-bottom: 0.35em;
-  }
-  .bilingual-source p {
-    text-indent: 0;
-    margin: 0.2em 0;
-    color: inherit;
-    font-family: inherit;
-    font-size: inherit;
-    line-height: inherit;
-  }
-  .bilingual-source em, .bilingual-source i {
-    font-style: italic;
-    font-family: inherit;
-  }
-  .bilingual-target {
-    font-size: 1.02em;
-    line-height: 1.8;
-    line-break: strict;
-    word-break: normal;
-    overflow-wrap: break-word;
-    hanging-punctuation: allow-end;
-    text-spacing-trim: space-first;
-    text-autospace: normal;
-    color: inherit;
-    margin-top: 0.2em;
-    margin-bottom: 0.35em;
-  }
-  .bilingual-target p {
-    text-indent: 2em;
-    margin: 0.2em 0;
-    color: inherit;
-    font-family: inherit;
-    font-size: inherit;
-    line-height: inherit;
-  }
-  /* Chinese typography standard: Roman KaiTi for italics without fake slant */
-  .bilingual-target em, .bilingual-target i {
-    font-style: normal;
-    font-family: ${HETI_KAI_FONT_STACK};
-    font-weight: normal;
-  }
-  .bilingual-heading {
-    margin-top: 2em;
-    margin-bottom: 1.8em;
-    text-align: center;
-  }
-  .bilingual-heading p {
-    text-align: justify;
-    text-indent: 2em;
-  }
-  .bilingual-heading blockquote {
-    text-align: justify;
-  }
-  .bilingual-heading h1, .bilingual-heading h2, .bilingual-heading h3,
-  .bilingual-heading h4, .bilingual-heading h5, .bilingual-heading h6 {
-    margin: 0.25em 0;
-  }
-  .bilingual-heading .bilingual-source h1, .bilingual-heading .bilingual-source h2,
-  .bilingual-heading .bilingual-source h3, .bilingual-heading .bilingual-source h4,
-  .bilingual-heading .bilingual-source h5, .bilingual-heading .bilingual-source h6 {
-    font-size: 0.88em;
-    color: inherit;
-    opacity: 0.72;
-    font-weight: normal;
-    text-align: center;
-    border-bottom: none;
-    text-indent: 0;
-  }
-  .bilingual-heading .bilingual-target h1, .bilingual-heading .bilingual-target h2,
-  .bilingual-heading .bilingual-target h3, .bilingual-heading .bilingual-target h4,
-  .bilingual-heading .bilingual-target h5, .bilingual-heading .bilingual-target h6 {
-    text-align: center;
-    text-indent: 0;
-  }
-  .bilingual-image {
-    margin: 1.5em auto;
-    text-align: center;
-  }
-  .bilingual-source blockquote, .bilingual-target blockquote {
-    margin: 0.3em 0;
-    padding: 0;
-    border: none;
-    background: none;
-  }
-  .bilingual-source blockquote {
-    font-style: italic;
-    color: inherit;
-    opacity: 0.72;
-  }
-  .bilingual-source blockquote p {
-    text-indent: 0;
-    margin: 0.2em 0;
-  }
-  .bilingual-target blockquote {
-    font-style: normal;
-    font-family: ${HETI_KAI_FONT_STACK};
-    color: inherit;
-    border: none;
-    border-left: 2px solid rgba(128, 128, 128, 0.38);
-    background-color: rgba(128, 128, 128, 0.05);
-    padding: 0.5em 1em 0.5em 1.15em;
-    margin: 0.6em 0;
-  }
-  .bilingual-target blockquote blockquote {
-    border-left: none;
-    background: none;
-    padding: 0;
-    margin: 0.3em 0 0.3em 1em;
-  }
-  .bilingual-target blockquote p {
-    text-indent: 2em;
-    margin: 0.3em 0;
-  }
-`;
-
-export const CHINESE_TYPOGRAPHY_ENHANCEMENT_CSS = buildAdaptiveChineseTypographyCss();
-
-export function stripInlineFontFamilyForChineseEpub(xhtml: string): string {
-  if (!xhtml) return xhtml;
-  let updated = xhtml.replace(
-    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
-    (_m, openTag: string, cssBody: string, closeTag: string) => {
-      const cleanedCss = cssBody.replace(/font-family\s*:[^;{}]*(?:;|(?=\}))/gi, '');
-      return `${openTag}${cleanedCss}${closeTag}`;
-    }
-  );
-  updated = updated.replace(/<body\b[^>]*>/gi, (bodyTag) => {
-    return bodyTag.replace(
-      /\s*\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
-      (_attrMatch, dqVal: string | undefined, sqVal: string | undefined) => {
-        const quote = dqVal !== undefined ? '"' : "'";
-        const rawStyle = dqVal !== undefined ? dqVal : (sqVal ?? '');
-        if (!/font-family\s*:/i.test(rawStyle)) {
-          return ` style=${quote}${rawStyle}${quote}`;
-        }
-        const cleanedDecls = rawStyle
-          .split(';')
-          .map((d) => d.trim())
-          .filter((d) => d.length > 0 && !/^font-family\s*:/i.test(d));
-        if (cleanedDecls.length === 0) {
-          return '';
-        }
-        return ` style=${quote}${cleanedDecls.join('; ')}${quote}`;
-      }
-    );
-  });
-  return updated;
-}
 
 export interface MarkdownBlock {
   type: 'heading' | 'image' | 'hr' | 'code' | 'table' | 'blockquote' | 'list' | 'paragraph';
@@ -1258,22 +302,8 @@ export interface BilingualPair {
   imageSrc?: string;
 }
 
-const BLOCK_SLOT_EXTRACT_RE = /(?:\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}|__FN_REF_([A-Za-z0-9_-]+)__|\[\^(?:fn-)?([A-Za-z0-9_-]+)\])/g;
-
 function extractBlockFootnoteSlotIds(content: string): string[] {
-  if (!content || (!content.includes('TRANSLITFNSLOT:') && !content.includes('__FN_REF_') && !content.includes('[^'))) {
-    return [];
-  }
-  const slots: string[] = [];
-  BLOCK_SLOT_EXTRACT_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = BLOCK_SLOT_EXTRACT_RE.exec(content)) !== null) {
-    const rawId = match[1] || match[2] || match[3];
-    if (rawId) {
-      slots.push(rawId.replace(/^fn-/, ''));
-    }
-  }
-  return slots.length > 1 ? Array.from(new Set(slots)) : slots;
+  return extractAllFootnoteSlotIds(content);
 }
 
 function computePairCostPrecomputed(
@@ -1938,50 +968,13 @@ export class EpubService {
     wereadMode: boolean = false,
     imagesRelPath: string = 'Images/'
   ): Promise<string> {
-    let targetContent = markdownContent || '';
-    let sourceContent = sourceMarkdownWithSlots || '';
-
-    const inlineTranslatedNotes: Record<string, string> = { ...translatedFootnotes };
-    targetContent = targetContent.replace(
-      /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi,
-      (_, rawId, text) => {
-        const cleanId = String(rawId).trim().replace(/^fn-/, '');
-        inlineTranslatedNotes[cleanId] = String(text).trim();
-        return '';
-      }
-    );
-    targetContent = targetContent
-      .replace(/(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi, '')
-      .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
-      .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '');
-
-    targetContent = targetContent.replace(
-      /(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g,
-      (_, rawId, defText) => {
-        const cleanId = String(rawId).trim().replace(/^fn-/, '');
-        if (!inlineTranslatedNotes[cleanId]) {
-          inlineTranslatedNotes[cleanId] = String(defText).trim();
-        }
-        return '';
-      }
-    );
-    const knownBilingualIds = Object.keys(internalizedFootnotes);
-    if (knownBilingualIds.length > 0 && targetContent) {
-      const stripped = stripLeakedFootnoteDefinitions(targetContent, knownBilingualIds);
-      if (stripped.cleanedText !== targetContent) {
-        targetContent = stripped.cleanedText;
-        for (const [fnId, fnText] of Object.entries(stripped.extractedDefs)) {
-          if (!inlineTranslatedNotes[fnId] && fnText) {
-            inlineTranslatedNotes[fnId] = fnText;
-          }
-        }
-      }
-    }
-
-    sourceContent = sourceContent
-      .replace(/(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi, '')
-      .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
-      .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '');
+    const strippedTarget = extractAndStripInlineFootnoteProtocol(markdownContent || '', {
+      existingFootnotes: translatedFootnotes,
+      knownFootnoteIds: Object.keys(internalizedFootnotes)
+    });
+    const inlineTranslatedNotes: Record<string, string> = strippedTarget.footnotes;
+    let targetContent = strippedTarget.cleanedText;
+    let sourceContent = stripFootnoteWireEnvelopes(sourceMarkdownWithSlots || '');
 
     if (sourceContent) {
       const repaired = validateAndRepairSlots(sourceContent, targetContent);
@@ -1989,14 +982,8 @@ export class EpubService {
       targetContent = restoreHeadingPrefixesFromSource(sourceContent, targetContent);
     }
 
-    targetContent = targetContent.replace(
-      /__FN_REF_([A-Za-z0-9_-]+?)__/g,
-      (_, id) => `{{TRANSLITFNSLOT:${id}}}`
-    );
-    sourceContent = sourceContent.replace(
-      /__FN_REF_([A-Za-z0-9_-]+?)__/g,
-      (_, id) => `{{TRANSLITFNSLOT:${id}}}`
-    );
+    targetContent = encodeFootnoteSlotsForMarkdown(targetContent);
+    sourceContent = encodeFootnoteSlotsForMarkdown(sourceContent);
 
     if (!sourceContent.trim() || sourceContent.trim() === targetContent.trim()) {
       return this.renderChapterEpub3Html(
@@ -2041,64 +1028,62 @@ export class EpubService {
     };
 
     const replaceSourceSlot = (htmlText: string) => {
-      const replacer = (_match: string, rawId: string) => {
-        const id = String(rawId).trim().replace(/^fn-/, '');
-        if (!hasBackingFootnote(id)) {
-          return '';
-        }
-        const displayNum = getDisplayNum(id);
+      return replaceFootnoteSlotTokens(
+        htmlText,
+        (id) => {
+          if (!hasBackingFootnote(id)) {
+            return '';
+          }
+          const displayNum = getDisplayNum(id);
 
-        const prevCount = idCitationCount.get(`src-${id}`) || 0;
-        idCitationCount.set(`src-${id}`, prevCount + 1);
-        const refIdAttr = prevCount === 0 ? `fnref-src-${id}` : `fnref-src-${id}-${prevCount + 1}`;
+          const prevCount = idCitationCount.get(`src-${id}`) || 0;
+          idCitationCount.set(`src-${id}`, prevCount + 1);
+          const refIdAttr = prevCount === 0 ? `fnref-src-${id}` : `fnref-src-${id}-${prevCount + 1}`;
 
-        if (wereadMode) {
-          const rawNoteText =
-            internalizedFootnotes[id]?.plainText ||
-            internalizedFootnotes[`fn-${id}`]?.plainText ||
-            inlineTranslatedNotes[id] ||
-            '';
-          const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
-          return `<a id="${refIdAttr}" href="#fn-src-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`;
-        }
+          if (wereadMode) {
+            const rawNoteText =
+              internalizedFootnotes[id]?.plainText ||
+              internalizedFootnotes[`fn-${id}`]?.plainText ||
+              inlineTranslatedNotes[id] ||
+              '';
+            const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
+            return `<a id="${refIdAttr}" href="#fn-src-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`;
+          }
 
-        return `<a id="${refIdAttr}" href="#fn-src-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`;
-      };
-
-      return htmlText
-        .replace(/\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}/g, replacer)
-        .replace(/\[\^(?:fn-)?([A-Za-z0-9_-]+)\]/g, replacer);
+          return `<a id="${refIdAttr}" href="#fn-src-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`;
+        },
+        { includeOpaqueSlots: false }
+      );
     };
 
     const replaceTargetSlot = (htmlText: string) => {
-      const replacer = (_match: string, rawId: string) => {
-        const id = String(rawId).trim().replace(/^fn-/, '');
-        if (!hasBackingFootnote(id)) {
-          return '';
-        }
-        const displayNum = getDisplayNum(id);
+      return replaceFootnoteSlotTokens(
+        htmlText,
+        (id) => {
+          if (!hasBackingFootnote(id)) {
+            return '';
+          }
+          const displayNum = getDisplayNum(id);
 
-        const prevCount = idCitationCount.get(`tgt-${id}`) || 0;
-        idCitationCount.set(`tgt-${id}`, prevCount + 1);
-        const refIdAttr = prevCount === 0 ? `fnref-${id}` : `fnref-${id}-${prevCount + 1}`;
+          const prevCount = idCitationCount.get(`tgt-${id}`) || 0;
+          idCitationCount.set(`tgt-${id}`, prevCount + 1);
+          const refIdAttr = prevCount === 0 ? `fnref-${id}` : `fnref-${id}-${prevCount + 1}`;
 
-        if (wereadMode) {
-          const rawNoteText =
-            inlineTranslatedNotes[id] ||
-            inlineTranslatedNotes[`fn-${id}`] ||
-            internalizedFootnotes[id]?.plainText ||
-            internalizedFootnotes[`fn-${id}`]?.plainText ||
-            '';
-          const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
-          return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`;
-        }
+          if (wereadMode) {
+            const rawNoteText =
+              inlineTranslatedNotes[id] ||
+              inlineTranslatedNotes[`fn-${id}`] ||
+              internalizedFootnotes[id]?.plainText ||
+              internalizedFootnotes[`fn-${id}`]?.plainText ||
+              '';
+            const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
+            return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`;
+          }
 
-        return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`;
-      };
-
-      return htmlText
-        .replace(/\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}/g, replacer)
-        .replace(/\[\^(?:fn-)?([A-Za-z0-9_-]+)\]/g, replacer);
+          return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`;
+        },
+        { includeOpaqueSlots: false }
+      );
     };
 
     for (const pair of pairs) {
@@ -2232,44 +1217,12 @@ export class EpubService {
       );
     }
 
-    let contentToUse = markdownContent || '';
-
-    const inlineTranslatedNotes: Record<string, string> = { ...translatedFootnotes };
-    contentToUse = contentToUse.replace(
-      /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi,
-      (_, rawId, text) => {
-        const cleanId = String(rawId).trim().replace(/^fn-/, '');
-        inlineTranslatedNotes[cleanId] = String(text).trim();
-        return '';
-      }
-    );
-    contentToUse = contentToUse
-      .replace(/(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi, '')
-      .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
-      .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '');
-
-    contentToUse = contentToUse.replace(
-      /(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g,
-      (_, rawId, defText) => {
-        const cleanId = String(rawId).trim().replace(/^fn-/, '');
-        if (!inlineTranslatedNotes[cleanId]) {
-          inlineTranslatedNotes[cleanId] = String(defText).trim();
-        }
-        return '';
-      }
-    );
-    const knownMonoIds = Object.keys(internalizedFootnotes);
-    if (knownMonoIds.length > 0 && contentToUse) {
-      const stripped = stripLeakedFootnoteDefinitions(contentToUse, knownMonoIds);
-      if (stripped.cleanedText !== contentToUse) {
-        contentToUse = stripped.cleanedText;
-        for (const [fnId, fnText] of Object.entries(stripped.extractedDefs)) {
-          if (!inlineTranslatedNotes[fnId] && fnText) {
-            inlineTranslatedNotes[fnId] = fnText;
-          }
-        }
-      }
-    }
+    const stripped = extractAndStripInlineFootnoteProtocol(markdownContent || '', {
+      existingFootnotes: translatedFootnotes,
+      knownFootnoteIds: Object.keys(internalizedFootnotes)
+    });
+    const inlineTranslatedNotes: Record<string, string> = stripped.footnotes;
+    let contentToUse = stripped.cleanedText;
 
     if (sourceMarkdownWithSlots) {
       const repaired = validateAndRepairSlots(sourceMarkdownWithSlots, contentToUse);
@@ -2277,11 +1230,7 @@ export class EpubService {
       contentToUse = restoreHeadingPrefixesFromSource(sourceMarkdownWithSlots, contentToUse);
     }
     contentToUse = applyHetiTextTypography(contentToUse);
-
-    contentToUse = contentToUse.replace(
-      /__FN_REF_([A-Za-z0-9_-]+?)__/g,
-      (_, id) => `{{TRANSLITFNSLOT:${id}}}`
-    );
+    contentToUse = encodeFootnoteSlotsForMarkdown(contentToUse);
 
     const isTableRow = (line: string) => /^\|/.test(line);
     const isListItem = (line: string) => /^[-*+]\s|^\d+[.)]\s/.test(line);
@@ -2334,43 +1283,37 @@ export class EpubService {
       return text.trim().length > 0;
     };
 
-    const replaceSlotWithNoteref = (_match: string, rawId: string) => {
-      const id = String(rawId).trim().replace(/^fn-/, '');
-      if (!hasBackingFootnote(id)) {
-        return '';
-      }
-      let displayNum = idToDisplayNumber.get(id);
-      if (!displayNum) {
-        displayNum = orderedIds.length + 1;
-        idToDisplayNumber.set(id, displayNum);
-        orderedIds.push(id);
-      }
+    htmlBody = replaceFootnoteSlotTokens(
+      htmlBody,
+      (id) => {
+        if (!hasBackingFootnote(id)) {
+          return '';
+        }
+        let displayNum = idToDisplayNumber.get(id);
+        if (!displayNum) {
+          displayNum = orderedIds.length + 1;
+          idToDisplayNumber.set(id, displayNum);
+          orderedIds.push(id);
+        }
 
-      const prevCount = idCitationCount.get(id) || 0;
-      idCitationCount.set(id, prevCount + 1);
-      const refIdAttr = prevCount === 0 ? `fnref-${id}` : `fnref-${id}-${prevCount + 1}`;
+        const prevCount = idCitationCount.get(id) || 0;
+        idCitationCount.set(id, prevCount + 1);
+        const refIdAttr = prevCount === 0 ? `fnref-${id}` : `fnref-${id}-${prevCount + 1}`;
 
-      if (wereadMode) {
-        const rawNoteText =
-          inlineTranslatedNotes[id] ||
-          inlineTranslatedNotes[`fn-${id}`] ||
-          internalizedFootnotes[id]?.plainText ||
-          internalizedFootnotes[`fn-${id}`]?.plainText ||
-          '';
-        const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
-        return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`;
-      }
+        if (wereadMode) {
+          const rawNoteText =
+            inlineTranslatedNotes[id] ||
+            inlineTranslatedNotes[`fn-${id}`] ||
+            internalizedFootnotes[id]?.plainText ||
+            internalizedFootnotes[`fn-${id}`]?.plainText ||
+            '';
+          const cleanAlt = escapeXml(rawNoteText.replace(/\s+/g, ' ').trim());
+          return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><img class="qqreader-footnote" src="${imagesRelPath}note.png" alt="${cleanAlt}"/></a>`;
+        }
 
-      return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`;
-    };
-
-    htmlBody = htmlBody.replace(
-      /\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}/g,
-      replaceSlotWithNoteref
-    );
-    htmlBody = htmlBody.replace(
-      /\[\^(?:fn-)?([A-Za-z0-9_-]+)\]/g,
-      replaceSlotWithNoteref
+        return `<a id="${refIdAttr}" href="#fn-${id}" epub:type="noteref" class="noteref duokan-footnote footnote" data-num="${displayNum}"><sup>[${displayNum}]</sup></a>`;
+      },
+      { includeOpaqueSlots: false }
     );
 
     if (orderedIds.length > 0) {
@@ -2488,111 +1431,6 @@ export class EpubService {
       notePngBytes[i] = binaryString.charCodeAt(i);
     }
     return notePngBytes;
-  }
-
-  private async renderSingleChapterForExport(
-    ch: Chapter,
-    originalXhtml: string,
-    _opfDir: string,
-    cssProfiles: Map<string, CssClassProfile>,
-    bookStyleRoles: BookStyleRoleMap | undefined,
-    isChinese: boolean,
-    bilingualMode: BilingualMode,
-    wereadMode: boolean,
-    hasGeneratedCss: boolean
-  ): Promise<string | null> {
-    const attachGeneratedCssLink = (xhtml: string, relHref: string): string => {
-      if (!hasGeneratedCss || xhtml.includes('translit.css')) return xhtml;
-      const linkTag = `<link rel="stylesheet" type="text/css" href="${relHref}"/>`;
-      if (/<\/head>/i.test(xhtml)) {
-        return xhtml.replace(/<\/head>/i, `  ${linkTag}\n</head>`);
-      }
-      if (/<body\b[^>]*>/i.test(xhtml)) {
-        return xhtml.replace(/<body\b[^>]*>/i, (m) => `<head>\n  ${linkTag}\n</head>\n${m}`);
-      }
-      return xhtml;
-    };
-
-    const depth = ch.fileName.split('/').length - 1;
-    const cssRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'translit.css';
-
-    if (
-      ch.isFootnoteSource ||
-      ch.classification?.disposition === 'system_footnote_source'
-    ) {
-      return attachGeneratedCssLink(
-        this.ensureEpub3XhtmlNamespace(
-          this.footnoteResolver.createZeroOffsetPlaceholder(originalXhtml, ch.fileName)
-        ),
-        cssRelPath
-      );
-    }
-
-    const hasTranslation =
-      !ch.isReference && Boolean(ch.translatedMarkdown || ch.proofreadMarkdown);
-    const hasFootnotesToInternalize = Boolean(
-      ch.internalizedFootnotes && Object.keys(ch.internalizedFootnotes).length > 0
-    );
-
-    if (ch.isReference && !hasFootnotesToInternalize) {
-      return null;
-    }
-
-    if (!hasTranslation && !hasFootnotesToInternalize && !ch.markdown) {
-      return null;
-    }
-
-    const contentToUse = ch.isReference
-      ? ch.slottedMarkdown || ch.markdown || ''
-      : ch.proofreadMarkdown || ch.translatedMarkdown || ch.slottedMarkdown || ch.markdown || '';
-
-    const chapterBilingualMode = hasTranslation ? bilingualMode : 'none';
-    const imagesRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'Images/';
-    const baseDomXhtml = ch.content && /<[a-z][\s\S]*>/i.test(ch.content) ? ch.content : originalXhtml;
-
-    const mutatedRes = this.domMutationEngine.mutateDomInPlaceWithStats(baseDomXhtml, contentToUse, {
-      internalizedFootnotes: ch.internalizedFootnotes || {},
-      translatedFootnotes: ch.isReference ? {} : (ch.translatedFootnotes || {}),
-      sourcePayloadWithSlots: ch.slottedMarkdown || ch.markdown,
-      bilingualMode: chapterBilingualMode,
-      wereadMode,
-      imagesRelPath,
-      cssProfiles,
-      bookStyleRoles,
-      applyChineseTypography: hasTranslation && isChinese
-    });
-
-    const htmlBody =
-      mutatedRes.leafCount > 0
-        ? mutatedRes.html
-        : await this.renderChapterEpub3Html(
-            contentToUse,
-            ch.internalizedFootnotes || {},
-            ch.isReference ? {} : (ch.translatedFootnotes || {}),
-            ch.slottedMarkdown || ch.markdown,
-            chapterBilingualMode,
-            wereadMode,
-            imagesRelPath
-          );
-
-    let newXhtml = this.ensureEpub3XhtmlNamespace(originalXhtml);
-    if (newXhtml.match(/<body[^>]*>/i)) {
-      newXhtml = newXhtml.replace(/<body[^>]*>([\s\S]*)<\/body>/i, () => {
-        const bodyTagMatch = newXhtml.match(/<body[^>]*>/i);
-        const bodyTag = bodyTagMatch ? bodyTagMatch[0] : '<body>';
-        return `${bodyTag}\n${htmlBody}\n</body>`;
-      });
-    } else {
-      newXhtml = `<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n<body>\n${htmlBody}\n</body>\n</html>`;
-    }
-
-    newXhtml = attachGeneratedCssLink(newXhtml, cssRelPath);
-    if (isChinese) {
-      newXhtml = stripInlineFontFamilyForChineseEpub(newXhtml);
-    }
-    newXhtml = convertLatexInTextToSvg(newXhtml);
-    newXhtml = convertMathElementsInXhtmlToSvg(newXhtml);
-    return newXhtml;
   }
 
   public async generateEpubVariantsFromBuffer(
@@ -3105,319 +1943,23 @@ export class EpubService {
     wereadMode: boolean = false,
     bookStyleRoles?: BookStyleRoleMap
   ): Promise<Blob> {
-    const zip = originalZip;
-    const isChinese = targetLanguage.toLowerCase().includes('chinese');
-
-    if (wereadMode) {
-      zip.file(opfDir + 'Images/note.png', this.decodeNoteIconBytes(), { compression: 'STORE' });
-    }
-
-    const footnoteSourceFileSet = new Set<string>();
-    for (const ch of chapters) {
-      if (
-        ch.isFootnoteSource ||
-        ch.classification?.disposition === 'system_footnote_source'
-      ) {
-        footnoteSourceFileSet.add(ch.fileName);
-        footnoteSourceFileSet.add(normalizeEpubFilePath(ch.fileName));
-      }
-    }
-
-    const opfFile = zip.file(opfPath);
-    if (opfFile) {
-      let opfContent = this.ensureOpfEpub3Metadata(await opfFile.async('string'), wereadMode);
-      opfContent = this.applyOpfTitleAndLanguage(
-        opfContent,
-        title,
-        isChinese,
-        bilingualMode,
-        wereadMode
-      );
-      zip.file(opfPath, opfContent);
-    }
-
-    const safeExcludeFileNames = (excludeFileNames || []).filter(
-      (fn) =>
-        !footnoteSourceFileSet.has(fn) &&
-        !footnoteSourceFileSet.has(normalizeEpubFilePath(fn))
-    );
-
-    if (safeExcludeFileNames.length > 0) {
-      const currentOpfFile = zip.file(opfPath);
-      if (currentOpfFile) {
-        const opfContent = await currentOpfFile.async('string');
-        const opfDoc = parseXmlDocument(opfContent);
-        const normalizeExcludePath = (raw: string): string => {
-          let decoded = raw.split('#')[0];
-          try {
-            decoded = decodeURIComponent(decoded);
-          } catch {
-          }
-          return normalizeEpubFilePath(decoded);
-        };
-        const excludeSet = new Set(safeExcludeFileNames.map(normalizeExcludePath));
-
-        const idsToRemove = new Set<string>();
-        let ncxHref: string | null = null;
-        let navHref: string | null = null;
-
-        for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
-          if (item.localName === 'item') {
-            const href = item.getAttribute('href');
-            const id = item.getAttribute('id');
-            const properties = item.getAttribute('properties');
-
-            if (href && id && excludeSet.has(normalizeExcludePath(href))) {
-              idsToRemove.add(id);
-              item.remove();
-              const candidates = new Set([
-                opfDir + href,
-                opfDir + normalizeExcludePath(href)
-              ]);
-              for (const fullPath of candidates) {
-                if (zip.file(fullPath)) {
-                  zip.remove(fullPath);
-                }
-              }
-            }
-
-            if (properties && properties.split(/\s+/).includes('nav')) {
-              navHref = href;
-            }
-          }
-        }
-
-        let tocId: string | null = null;
-        for (const ref of Array.from(opfDoc.querySelectorAll('*'))) {
-          if (ref.localName === 'spine') {
-            tocId = ref.getAttribute('toc');
-          } else if (ref.localName === 'itemref') {
-            const idref = ref.getAttribute('idref');
-            if (idref && idsToRemove.has(idref)) {
-              ref.remove();
-            }
-          }
-        }
-
-        if (tocId) {
-          for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
-            if (item.localName === 'item' && item.getAttribute('id') === tocId) {
-              ncxHref = item.getAttribute('href');
-              break;
-            }
-          }
-        }
-
-        const isExcluded = (link: string | null, baseDocHref: string | null) => {
-          if (!link) return false;
-          const resolvedLink = baseDocHref
-            ? normalizeEpubFilePath(resolveRelativeEpubHref(baseDocHref, link).filePath)
-            : normalizeExcludePath(link);
-          const baseLink = normalizeExcludePath(link);
-          for (const ex of excludeSet) {
-            if (ex === resolvedLink) return true;
-            if (!baseDocHref && (ex === baseLink || ex.endsWith('/' + baseLink) || baseLink.endsWith('/' + ex))) {
-              return true;
-            }
-          }
-          return false;
-        };
-
-        const serializedOpf = this.ensureOpfEpub3Metadata(serializeXmlNode(opfDoc), wereadMode);
-        zip.file(opfPath, serializedOpf);
-
-        if (ncxHref) {
-          const ncxPath = opfDir + ncxHref;
-          const ncxFile = zip.file(ncxPath);
-          if (ncxFile) {
-            const ncxContent = await ncxFile.async('string');
-            const ncxDoc = parseXmlDocument(ncxContent);
-            for (const el of Array.from(ncxDoc.querySelectorAll('*')).reverse()) {
-              if (el.localName === 'navPoint') {
-                let contentNode: Element | null = null;
-                for (const child of Array.from(el.children)) {
-                  if (child.localName === 'content') {
-                    contentNode = child;
-                    break;
-                  }
-                }
-                if (contentNode && isExcluded(contentNode.getAttribute('src'), ncxHref)) {
-                  const childNavPoints = Array.from(el.children).filter(
-                    (c) => c.localName === 'navPoint'
-                  );
-                  for (const child of childNavPoints) {
-                    if (el.parentElement) el.parentElement.insertBefore(child, el);
-                  }
-                  el.remove();
-                }
-              }
-            }
-            zip.file(ncxPath, serializeXmlNode(ncxDoc));
-          }
-        }
-
-        if (navHref) {
-          const navPath = opfDir + navHref;
-          const navFile = zip.file(navPath);
-          if (navFile) {
-            const navContent = await navFile.async('string');
-            const navDoc = parseXmlDocument(navContent);
-            for (const el of Array.from(navDoc.querySelectorAll('*')).reverse()) {
-              if (el.localName === 'a') {
-                if (isExcluded(el.getAttribute('href'), navHref)) {
-                  let li: Element | null = el;
-                  while (li && li.localName !== 'li') {
-                    li = li.parentElement;
-                  }
-                  if (li) {
-                    const childOls = Array.from(li.children).filter(
-                      (c) => c.localName === 'ol'
-                    );
-                    for (const ol of childOls) {
-                      const childLis = Array.from(ol.children).filter(
-                        (c) => c.localName === 'li'
-                      );
-                      for (const childLi of childLis) {
-                        if (li.parentElement) li.parentElement.insertBefore(childLi, li);
-                      }
-                    }
-                    li.remove();
-                  }
-                }
-              }
-            }
-            zip.file(navPath, serializeXmlNode(navDoc));
-          }
-        }
-      }
-    }
-
-    const cssEntries: Array<{ path: string; origCss: string }> = [];
-    if (cssFiles && cssFiles.length > 0) {
-      for (const cssPath of cssFiles) {
-        const origFile = zip.file(cssPath);
-        const origCss = origFile ? await origFile.async('string') : '';
-        cssEntries.push({ path: cssPath, origCss });
-      }
-    } else {
-      const commonCssPaths = [
-        'css/styles.css',
-        'OEBPS/css/styles.css',
-        'stylesheet.css',
-        'styles.css'
-      ];
-      for (const path of commonCssPaths) {
-        const targetPath = zip.file(path) ? path : opfDir + path;
-        if (zip.file(targetPath)) {
-          const origFile = zip.file(targetPath);
-          const origCss = origFile ? await origFile.async('string') : '';
-          cssEntries.push({ path: targetPath, origCss });
-        }
-      }
-    }
-
-    const originalCssTexts = cssEntries.map((e) => e.origCss).filter((t) => t.trim().length > 0);
-    if (originalCssTexts.length === 0) {
-      for (const ch of chapters) {
-        if (!ch.content) continue;
-        const styleMatches = ch.content.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi);
-        for (const m of styleMatches) {
-          if (m[1]?.trim()) originalCssTexts.push(m[1]);
-        }
-      }
-    }
-
-    const cssProfiles = parseEpubCssProfiles(originalCssTexts);
-    const adaptiveEnhancementCss = isChinese
-      ? buildAdaptiveChineseTypographyCss(
-          originalCssTexts.length > 0 ? originalCssTexts : undefined,
-          bookStyleRoles,
-          cssProfiles
-        )
-      : '';
-
-    const enhanceOriginalCss = (origCss: string): string => {
-      let finalCss = cssOverrides ? cssOverrides : (isChinese ? adaptiveEnhancementCss : origCss);
-      if (!finalCss.includes('.footnote-popup')) {
-        finalCss += `\n\n/* TransLit Footnote Popup Styles */\n${EPUB3_POPUP_FOOTNOTE_CSS}`;
-      }
-      if (bilingualMode === 'source_first' || bilingualMode === 'target_first') {
-        if (!finalCss.includes('.bilingual-pair')) {
-          finalCss += `\n\n/* TransLit Bilingual Alignment Styles */\n${BILINGUAL_EPUB_CSS}`;
-        }
-      }
-      return finalCss;
-    };
-
-    let hasGeneratedCss = false;
-    if (cssEntries.length > 0) {
-      for (const entry of cssEntries) {
-        zip.file(entry.path, enhanceOriginalCss(entry.origCss));
-      }
-    } else {
-      const generatedCss = enhanceOriginalCss('');
-      if (generatedCss.trim()) {
-        zip.file(opfDir + 'translit.css', generatedCss);
-        const curOpfFile = zip.file(opfPath);
-        if (curOpfFile) {
-          const curOpfXml = await curOpfFile.async('string');
-          if (!/href=["']translit\.css["']/i.test(curOpfXml)) {
-            zip.file(
-              opfPath,
-              curOpfXml.replace(
-                /<\/manifest>/i,
-                '    <item id="translit_generated_css" href="translit.css" media-type="text/css"/>\n  </manifest>'
-              )
-            );
-          }
-        }
-        hasGeneratedCss = true;
-      }
-    }
-
-    const xhtmlReads = await Promise.all(
-      chapters.map(async (ch) => {
-        const fullPath = opfDir + ch.fileName;
-        const f = zip.file(fullPath);
-        return f ? { ch, fullPath, originalXhtml: await f.async('string') } : null;
-      })
-    );
-
-    for (const item of xhtmlReads) {
-      if (!item) continue;
-      const renderedXhtml = await this.renderSingleChapterForExport(
-        item.ch,
-        item.originalXhtml,
-        opfDir,
-        cssProfiles,
-        bookStyleRoles,
-        isChinese,
-        bilingualMode,
-        wereadMode,
-        hasGeneratedCss
-      );
-      if (renderedXhtml !== null) {
-        zip.file(item.fullPath, renderedXhtml);
-      }
-    }
-
-    if (zip.file('mimetype')) {
-      const mimeText = await zip.file('mimetype')!.async('string');
-      zip.remove('mimetype');
-      zip.file('mimetype', mimeText, { compression: 'STORE' });
-      const rawFiles = (zip as any).files;
-      if (rawFiles && rawFiles['mimetype']) {
-        const reordered: Record<string, any> = { mimetype: rawFiles['mimetype'] };
-        for (const [k, v] of Object.entries(rawFiles)) {
-          if (k !== 'mimetype') reordered[k] = v;
-        }
-        (zip as any).files = reordered;
-      }
-    }
-
-    return await zip.generateAsync({
-      type: 'blob',
-      mimeType: 'application/epub+zip'
+    const zipBytes = await originalZip.generateAsync({
+      type: 'uint8array',
+      compression: 'STORE'
     });
+    return this.generateEpubFromBuffer(
+      chapters,
+      zipBytes,
+      opfPath,
+      opfDir,
+      cssFiles,
+      title,
+      targetLanguage,
+      cssOverrides,
+      excludeFileNames,
+      bilingualMode,
+      wereadMode,
+      bookStyleRoles
+    );
   }
 }

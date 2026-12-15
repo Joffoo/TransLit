@@ -8,7 +8,18 @@ import {
   createFootnoteSlot,
   validateAndRepairSlots,
   stripLeakedFootnoteDefinitions,
-  isPureUrlOrCode
+  isPureUrlOrCode,
+  getFootnoteSlotTokenPattern,
+  getFootnoteProtectedSegmentPattern,
+  buildCompactFootnotePromptClause,
+  hasFootnoteSlotTokens,
+  encodeFootnoteSlotsForMarkdown,
+  stripFootnoteSlotTokens,
+  replaceFootnoteSlotTokens,
+  extractAllFootnoteSlotIds,
+  stripFootnoteWireEnvelopes,
+  extractAndStripInlineFootnoteProtocol,
+  salvageFootnoteDefinitionsIntoTranslation
 } from '../services/footnotePool';
 import { DomMutationEngine, parseEpubCssProfiles } from '../services/domMutationEngine';
 import { EpubService } from '../services/epubService';
@@ -59,11 +70,9 @@ async function runSlice1Tests() {
     'Text/notes.xhtml'
   ]);
 
-  // 1. Topology Index check
   assert.ok(result.topology.has('Text/notes.xhtml#fn1'), 'Topology should index Text/notes.xhtml#fn1');
   assert.ok(result.topology.has('Text/notes.xhtml#fn2'), 'Topology should index Text/notes.xhtml#fn2');
 
-  // 2. Multi-paragraph boundary extraction check
   const fn1Node = result.topology.get('Text/notes.xhtml#fn1')!;
   assert.equal(fn1Node.paragraphs.length, 3, 'fn1 should capture all 3 sibling paragraphs until fn2');
   assert.ok(fn1Node.plainText.includes('Peoria REC'), 'fn1 should include first paragraph');
@@ -71,7 +80,6 @@ async function runSlice1Tests() {
   assert.ok(fn1Node.plainText.includes('archive box 42'), 'fn1 should include third paragraph');
   assert.ok(!fn1Node.plainText.includes('Internal Revenue Manual'), 'fn1 must stop before fn2');
 
-  // 3. Cross-file link internalization & chapter namespace check
   const ch1Resolved = result.chapters['Text/chapter1.xhtml'];
   assert.ok(ch1Resolved, 'Chapter 1 should be resolved');
   assert.ok(
@@ -87,14 +95,12 @@ async function runSlice1Tests() {
     'Chapter 1 should not contain raw cross-file link notes.xhtml#fn1'
   );
 
-  // Chapter 2 namespace check (prevent global ID collision)
   const ch2Resolved = result.chapters['Text/chapter2.xhtml'];
   assert.ok(
     ch2Resolved.html.includes('href="#fn-1-1"'),
     'Chapter 2 should rewrite notes.xhtml#fn1 to its own chapter-namespaced #fn-1-1'
   );
 
-  // 4. Standalone footnote file protection & 0-Offset placeholder check
   assert.ok(
     result.footnoteSourceFiles.has('Text/notes.xhtml'),
     'Text/notes.xhtml should be identified as a standalone footnote source file'
@@ -111,7 +117,6 @@ async function runSlice1Tests() {
   console.log('  [OK] Cross-file link internalization & chapter-scoped namespacing (#fn-0-1, #fn-1-1)');
   console.log('  [OK] Standalone footnote source protection & 0-Offset XHTML placeholder generation');
 
-  // 5. Leading separator cleanup when punctuation is outside the backlink <a> tag
   const externalPunctResult = resolver.resolveAll(
     {
       'Text/ch.xhtml': `<?xml version="1.0" encoding="utf-8"?>
@@ -221,7 +226,6 @@ async function runSlice2Tests() {
 
   const classifier = new PageClassifier();
 
-  // Stage 1: Zero-latency local rule classification
   const stage1Chapters = classifier.classifyChaptersLocal(sampleChapters);
 
   assert.equal(stage1Chapters[0].classification?.category, 'media_only', 'Cover should be media_only');
@@ -245,7 +249,6 @@ async function runSlice2Tests() {
   assert.equal(stage1Chapters[5].classification?.disposition, 'system_footnote_source', 'Standalone notes page should be system_footnote_source');
   assert.equal(stage1Chapters[5].isSystemProtected, true, 'Standalone notes page should be system protected');
 
-  // Stage 2: Lightweight AI progressive async verdict
   const capturedPayloads: LightweightPagePayload[] = [];
   const stage2Chapters = await classifier.classifyAmbiguousPagesAi(
     stage1Chapters,
@@ -267,7 +270,6 @@ async function runSlice2Tests() {
   assert.equal(stage2Chapters[3].classification?.stage, 'lightweight_ai', 'Stage should update to lightweight_ai');
   assert.equal(stage2Chapters[3].classification?.disposition, 'translate');
 
-  // Lifecycle decoupling: Footnote translation follows host body chapter, NOT standalone notes file
   stage2Chapters[5].isSkippable = true; // Even if someone tries to skip notes.xhtml
   assert.equal(
     classifier.shouldTranslateChapterFootnotes(stage2Chapters[4]),
@@ -284,14 +286,12 @@ async function runSlice2Tests() {
 async function runSlice3And4Tests() {
   console.log('--- Running Slice 3 & 4: FootnotePool & Context-Aware Chunker Verification ---');
 
-  // 1. Opaque Slotting & Prompt Constraint check
   assert.equal(createFootnoteSlot('0-1'), '__FN_REF_0-1__');
   assert.ok(
     FOOTNOTE_SLOT_PROMPT_CONSTRAINT.includes('__FN_REF_{id}__'),
     'Prompt constraint must explicitly mention __FN_REF_{id}__'
   );
 
-  // Repair & validation check when LLM mangles casing/spacing or drops a slot
   const validationRes = validateAndRepairSlots(
     'Hello __FN_REF_0-1__ and __FN_REF_0-2__.',
     '你好 __fn_ref_ 0-1 __ 以及遗漏了第二个。'
@@ -300,7 +300,6 @@ async function runSlice3And4Tests() {
   assert.ok(validationRes.repairedText.includes('__FN_REF_0-1__'), 'Should normalize mangled slot');
   assert.ok(validationRes.repairedText.includes('__FN_REF_0-2__'), 'Should recover dropped slot');
 
-  // 2. Global FootnoteTranslationPool & Context-Aware Chunking + Oversized Footnote Shunting
   const giantParagraphs = [
     'Giant footnote paragraph 1: Historical tax statute analysis of 1965. '.repeat(6),
     'Giant footnote paragraph 2: Administrative procedures and regional sub-clauses. '.repeat(6),
@@ -347,7 +346,6 @@ async function runSlice3And4Tests() {
     oversizedFootnoteThresholdChars: 500
   });
 
-  // Build context-aware chunks from XHTML blocks
   const blocks = pool.parseChapterToBlocks(chapterHtml, internalizedFootnotes);
   assert.ok(blocks.length >= 3, 'Should parse chapter into top-level blocks');
   assert.ok(
@@ -355,11 +353,9 @@ async function runSlice3And4Tests() {
     'Block should replace noteref anchor with __FN_REF_0-1__ slot'
   );
 
-  // Track how many times each footnote is sent for translation vs reference context
   const translatedFootnoteCalls: string[] = [];
   const referenceContextHits: string[] = [];
 
-  // Mock translateChunk(string) -> Promise<string>
   const mockTranslateChunk = async (payload: string): Promise<string> => {
     if (payload.includes('[FOOTNOTES_TO_TRANSLATE]')) {
       const matches = [...payload.matchAll(/\[FN_DEF:([^\]]+)\]([\s\S]*?)\[\/FN_DEF\]/g)];
@@ -374,7 +370,6 @@ async function runSlice3And4Tests() {
       }
     }
 
-    // Deterministically translate main content and pending footnotes while keeping __FN_REF_{id}__ intact
     return payload
       .replace(/Paragraph A introduces the Peoria facility/g, '段落A介绍了皮奥里亚中心')
       .replace(/Paragraph B cites the giant statutory note/g, '段落B引用了巨型法规注脚')
@@ -391,7 +386,6 @@ async function runSlice3And4Tests() {
     mockTranslateChunk
   );
 
-  // Verify 0-1 was translated ONCE (in Chunk 1) and passed as READ-ONLY REFERENCE in the later chunk!
   const fn01TranslateCount = translatedFootnoteCalls.filter((id) => id === '0-1').length;
   assert.equal(fn01TranslateCount, 1, 'Footnote 0-1 must only be translated ONCE across chunks');
   assert.ok(
@@ -399,7 +393,6 @@ async function runSlice3And4Tests() {
     'Subsequent chunk citing 0-1 must receive it in [FOOTNOTES_REFERENCE_ONLY]'
   );
 
-  // Verify oversized footnote 0-2 was shunted and translated in split sub-chunks, then reassembled
   const translatedFn02 = pool.getTranslatedFootnote('0-2', 'Text/notes.xhtml#fn2');
   assert.ok(translatedFn02, 'Oversized footnote 0-2 should be stored in pool');
   assert.ok(
@@ -413,7 +406,6 @@ async function runSlice3And4Tests() {
     'Oversized footnote 0-2 should be marked as shunted'
   );
 
-  // Verify translated body preserves all __FN_REF_{id}__ slots
   assert.ok(
     chapterTranslationResult.slottedTranslatedMarkdown.includes('__FN_REF_0-1__') &&
       chapterTranslationResult.slottedTranslatedMarkdown.includes('__FN_REF_0-2__'),
@@ -550,7 +542,6 @@ async function runSlice5EndToEndTests() {
   const epubArrayBuffer = await inputZip.generateAsync({ type: 'arraybuffer' });
   const epubService = new EpubService();
 
-  // 1. Parse EPUB (runs FootnoteResolver + PageClassifier Stage 1)
   const parsed = await epubService.parseEpub(epubArrayBuffer as any);
   assert.equal(parsed.chapters.length, 4, 'Should extract 4 spine chapters');
 
@@ -571,7 +562,6 @@ async function runSlice5EndToEndTests() {
     'Chapter 2 should have 1 internalized footnote'
   );
 
-  // 2. Translate chapters using shared FootnotePool
   const pool = new FootnotePool();
   const mockTranslate = async (payload: string): Promise<string> => {
     return payload
@@ -597,7 +587,6 @@ async function runSlice5EndToEndTests() {
     ch.translatedFootnotes = res.translatedFootnotes;
   }
 
-  // 3. Generate EPUB 3 output
   const reloadedZip = await new JSZip().loadAsync(epubArrayBuffer);
   const excludeFileNames = parsed.chapters
     .filter((c) => c.isSkippable && !c.isFootnoteSource)
@@ -618,14 +607,12 @@ async function runSlice5EndToEndTests() {
   const outputBuffer = await outputBlob.arrayBuffer();
   const outZip = await new JSZip().loadAsync(outputBuffer);
 
-  // 4. Verify OPF upgraded to EPUB 3.0
   const outOpf = await outZip.file('OEBPS/content.opf')!.async('string');
   assert.ok(
     /version=["']3\.0["']/i.test(outOpf),
     'OPF version should be automatically upgraded to 3.0'
   );
 
-  // 5. Verify Chapter 1 XHTML has xmlns:epub, standard noteref, and <aside epub:type="footnote">
   const outCh1 = await outZip.file('OEBPS/Text/chapter1.xhtml')!.async('string');
   assert.ok(
     outCh1.includes('xmlns:epub="http://www.idpf.org/2007/ops"'),
@@ -653,7 +640,6 @@ async function runSlice5EndToEndTests() {
     'Chapter 1 must NOT use legacy <section class="footnotes">'
   );
 
-  // 6. Verify CSS includes EPUB 3 popup footnote rules
   const outCss = await outZip.file('OEBPS/Styles/styles.css')!.async('string');
   assert.ok(
     outCss.includes('.footnote-popup') &&
@@ -662,7 +648,6 @@ async function runSlice5EndToEndTests() {
     'Stylesheet must include EPUB 3 popup footnote CSS rules'
   );
 
-  // 7. Verify 0-Offset placeholder for notes.xhtml (retained in ZIP, OPF, and NCX!)
   const outNotesFile = outZip.file('OEBPS/Text/notes.xhtml');
   assert.ok(
     outNotesFile,
@@ -781,14 +766,12 @@ async function runSlice6RealWorldEpub3RegressionTests() {
     'xhtml/longdesc.xhtml'
   ]);
 
-  // 1. None of these files should be marked as a drained 0-Offset footnote source!
   assert.equal(
     res.footnoteSourceFiles.size,
     0,
     'No chapter or unreferenced endnotes file should be falsely marked as a 0-Offset drained footnote source'
   );
 
-  // 2. ch01.xhtml must internalize both #footnote-025 and #footnote-024, and strip <section role="doc-endnotes">
   const ch1 = res.chapters['xhtml/ch01.xhtml'];
   assert.equal(
     Object.keys(ch1.internalizedFootnotes).length,
@@ -800,7 +783,6 @@ async function runSlice6RealWorldEpub3RegressionTests() {
     'Drained same-page <section role="doc-endnotes"> must be removed from ch01.xhtml body'
   );
 
-  // 3. index.xhtml and endnotes.xhtml must have 0 internalized footnotes
   assert.equal(
     Object.keys(res.chapters['xhtml/index.xhtml'].internalizedFootnotes).length,
     0,
@@ -848,7 +830,6 @@ async function runSlice7Tests() {
     referencedByChapters: [28]
   };
 
-  // 1. Scenario 1: Full-width colon & Chinese brackets support (【FN_DEF：...】)
   const resp1 = `
 [MAIN_CONTENT]
 第一段正文__FN_REF_28-1__，第二段正文__FN_REF_28-2__。
@@ -882,7 +863,6 @@ async function runSlice7Tests() {
     'Scenario 1: translatedBody must not leak FN_DEF tags'
   );
 
-  // 2. Scenario 2: Standard Markdown footnote syntax ([^1]: / [^28-1]:)
   const resp2 = `
 [MAIN_CONTENT]
 正文段落__FN_REF_28-1__与__FN_REF_28-2__。
@@ -911,7 +891,6 @@ async function runSlice7Tests() {
     'Scenario 2: translatedBody must strip markdown footnote definitions'
   );
 
-  // 3. Scenario 3: Natural number mapping (Level 2) & In-slice position fallback (Level 3)
   const resp3Natural = `
 [MAIN_CONTENT]
 自然序号正文__FN_REF_28-1__与__FN_REF_28-2__。
@@ -970,7 +949,6 @@ async function runSlice7Tests() {
     'Scenario 3: Level 3 position index 1 must map to "28-2"'
   );
 
-  // 4. Scenario 4: Salvaging leaked footnotes from <translation_draft> or outside </translation>
   const dummyConfig: AppConfig = {
     apiKey: 'mock-key',
     baseUrl: 'https://mock.api',
@@ -1023,7 +1001,6 @@ async function runSlice7Tests() {
     'Scenario 4: Salvaged trailing markdown footnote must be preserved'
   );
 
-  // 5. Scenario 5: Slot repair when LLM emits [^1], [^2] in translated body
   const originalChunkText = '第一段原文__FN_REF_28-1__。\n\n第二段原文__FN_REF_28-2__。';
   const llmMarkdownTranslated = '第一段译文[^1]。\n\n第二段译文[^2]。';
   const slotRepairResult = validateAndRepairSlots(originalChunkText, llmMarkdownTranslated);
@@ -1043,7 +1020,6 @@ async function runSlice7Tests() {
     'Scenario 5: Must never append duplicate trailing slot markers to paragraph end'
   );
 
-  // Scenario 5b: LLM simplified __FN_REF_28-1__ to __FN_REF_1__ in translated body
   const llmNaturalSlotText = '第一段译文__FN_REF_1__。\n\n第二段译文__FN_REF_2__。';
   const naturalSlotRepair = validateAndRepairSlots(originalChunkText, llmNaturalSlotText);
   assert.equal(
@@ -1057,7 +1033,6 @@ async function runSlice7Tests() {
     'Scenario 5b: missingIds must be empty after in-place natural-number slot repair'
   );
 
-  // 6. Scenario 6: Pure URL / Code footnote adoption & Pool rehydration
   const fn13_1: FootnoteNode = {
     key: 'Text/ch13.xhtml#fn1',
     sourceFile: 'Text/ch13.xhtml',
@@ -1095,7 +1070,6 @@ https://www.irs.gov/pub/irs-pdf/p17.pdf
     'Scenario 6: Verbatim URL in FN_DEF must be adopted as valid translation'
   );
 
-  // Scenario 6b: Chinese-bracket multiline markdown footnote syntax
   const respMdChinese = `
 [MAIN_CONTENT]
 中文全角括号段落__FN_REF_28-1__。
@@ -1119,7 +1093,6 @@ https://www.irs.gov/pub/irs-pdf/p17.pdf
     'Scenario 6b: Chinese brackets definition must be stripped from body'
   );
 
-  // FootnotePool restoreFromChapters test
   const testPool = new FootnotePool();
   const mockChapters: any[] = [
     {
@@ -1154,7 +1127,6 @@ https://www.irs.gov/pub/irs-pdf/p17.pdf
 async function runSlice8LeakStripAndEncodingTests() {
   console.log('--- Running Slice 8: Leaked (ch-n) Footnote Stripping, Paragraph-Aware Repair & Encoding Check ---');
 
-  // 1. stripLeakedFootnoteDefinitions handles (8 -1), <sup>(8 -2)</sup>, and stuck trailing __FN_REF_8-1____FN_REF_8-2__
   const leakedSample = [
     '这是主正文段落__FN_REF_8-1____FN_REF_8-2__。',
     '这句提到 (1956) 年和算式 (3 - 1 = 2) 应当保留。',
@@ -1176,7 +1148,6 @@ async function runSlice8LeakStripAndEncodingTests() {
     'Salvaged 8-2 definition must strip trailing stuck __FN_REF_ slots'
   );
 
-  // 2. parseDualChannelResponse strips leaked (8 -1)/(8 -2) BEFORE validateAndRepairSlots & removes Level 4 body definitions
   const fn8_1: FootnoteNode = {
     key: 'Text/Notes.xhtml#fn_8-1',
     sourceFile: 'Text/Notes.xhtml',
@@ -1220,7 +1191,6 @@ async function runSlice8LeakStripAndEncodingTests() {
   assert.ok(dualParsed.translatedFootnotes['8-1']?.includes('达特茅斯夏季人工智能研究项目提案'));
   assert.ok(dualParsed.translatedFootnotes['8-2']?.includes('约翰·麦卡锡'));
 
-  // 3. Multi-paragraph validateAndRepairSlots re-injects missing slots into source-corresponding paragraphs (never into # Heading)
   const multiSrc = [
     '## Section Title',
     'Paragraph one cites proposal __FN_REF_8-1__.',
@@ -1240,7 +1210,6 @@ async function runSlice8LeakStripAndEncodingTests() {
   assert.ok(repairedParas[2].includes('__FN_REF_8-2__'), `Paragraph 2 must receive 8-2, got: ${repairedParas[2]}`);
   assert.ok(!repairedParas[3].includes('__FN_REF_'), 'Unrelated trailing paragraph must not collect dumped slots');
 
-  // 4. DomMutationEngine strips legacy cached leaked (8 -1)/(8 -2) paragraphs during export
   const domEngine = new DomMutationEngine();
   const sampleXhtml = `<html xmlns="http://www.w3.org/1999/xhtml"><body>
     <h2>Are You My AI?</h2>
@@ -1267,11 +1236,9 @@ async function runSlice8LeakStripAndEncodingTests() {
   assert.ok(!bodyNonAsideText.includes('(8 -2)'), 'Exported body paragraphs must not contain leaked (8 -2)');
   assert.equal(mutatedDoc.querySelectorAll('aside.footnote-popup').length, 2, 'Salvaged 8-1 and 8-2 must appear inside EPUB3 aside popups');
 
-  // 5. countReplacementChars detects \uFFFD and ignores ordinary geometric block ■
   assert.equal(countReplacementChars('一个我可以反复■到的精确\uFFFD\uFFFD\uFFFD义'), 3, 'Must count exact 3 \\uFFFD chars');
   assert.equal(countReplacementChars('被螺栓■定在素白墙上'), 0, 'Must NOT treat geometric black square ■ as \\uFFFD');
 
-  // 6. Digit boundary + explicit localized citation/definition guard (never eat "2025年初..." as footnote 2!)
   const fn0_1: FootnoteNode = {
     key: 'Text/Notes.xhtml#en000',
     sourceFile: 'Text/Notes.xhtml',
@@ -1345,7 +1312,6 @@ async function runSlice8LeakStripAndEncodingTests() {
     '桑达尔·皮查伊关于人工智能的演讲。'
   );
 
-  // Tortoise-shell brackets (`〔1〕`, `〔2〕`, `〔3〕`) in prose + inline-concatenated leaked definitions
   const fn0_3: FootnoteNode = {
     key: 'notes.xhtml#fn3',
     sourceFile: 'notes.xhtml',
@@ -1439,7 +1405,6 @@ async function runSlice9MultiAnchorAndHiddenTagTests() {
     'Non-standard filename 024_BM_004.xhtml must be detected as standalone footnote source file'
   );
 
-  // Verify CSS display:none (.hidden-tag1) is skipped by DomMutationEngine
   const cssProfiles = parseEpubCssProfiles(['.hidden-tag1 { display: none; visibility: hidden; }']);
   const engine = new DomMutationEngine();
   const extracted = engine.extractTranslatablePayload(ch2.html, ch2.internalizedFootnotes, cssProfiles);
@@ -1453,6 +1418,154 @@ async function runSlice9MultiAnchorAndHiddenTagTests() {
   console.log('✓ Slice 9 passed!');
 }
 
+async function runSlice10WireProtocolTests() {
+  console.log('--- Running Slice 10: Footnote Wire Protocol Encapsulation Verification ---');
+
+  const existingNotes: Record<string, string> = {
+    '1-1': 'Existing note 1-1',
+    '1-2': 'Existing note 1-2'
+  };
+  const rawInlinePayload = [
+    '【MAIN_CONTENT】',
+    '正文第一句__FN_REF_1-1____FN_REF_1-2__，还有__FN_REF_1-3__。',
+    '【/MAIN_CONTENT】',
+    '【FOOTNOTES_TO_TRANSLATE】',
+    '【FN_DEF：fn-1-1】',
+    '覆盖后的全角脚注1-1',
+    '【/FN_DEF】',
+    '[FN_DEF:1-3]',
+    '未闭合直接接下一条的脚注1-3',
+    '[FN_DEF:1-4]',
+    '第四条脚注1-4',
+    '[/FN_DEF]',
+    '【/FOOTNOTES_TO_TRANSLATE】',
+    '[FOOTNOTES_REFERENCE_ONLY]',
+    '[FN_REF_CTX:1-0]',
+    'Original: Ref',
+    'Translated: 参考',
+    '[/FN_REF_CTX]',
+    '[/FOOTNOTES_REFERENCE_ONLY]',
+    '【^1-2】：不应覆盖已有译文',
+    '[^fn-1-5]: Markdown 补充脚注1-5',
+    '',
+    '(1-6) 泄漏到正文的脚注1-6'
+  ].join('\n');
+
+  const extracted = extractAndStripInlineFootnoteProtocol(rawInlinePayload, {
+    existingFootnotes: existingNotes,
+    knownFootnoteIds: ['1-1', '1-2', '1-3', '1-4', '1-5', '1-6']
+  });
+  assert.equal(existingNotes['1-1'], 'Existing note 1-1', 'Must not mutate caller existingFootnotes');
+  assert.equal(extracted.footnotes['1-1'], '覆盖后的全角脚注1-1', 'Explicit FN_DEF must override existingFootnotes');
+  assert.equal(extracted.footnotes['1-2'], 'Existing note 1-2', 'Markdown def must not override existingFootnotes');
+  assert.equal(extracted.footnotes['1-3'], '未闭合直接接下一条的脚注1-3', 'Unclosed FN_DEF before next FN_DEF must be extracted');
+  assert.equal(extracted.footnotes['1-4'], '第四条脚注1-4');
+  assert.equal(extracted.footnotes['1-5'], 'Markdown 补充脚注1-5');
+  assert.equal(extracted.footnotes['1-6'], '泄漏到正文的脚注1-6');
+  assert.ok(extracted.cleanedText.includes('正文第一句__FN_REF_1-1____FN_REF_1-2__'));
+  assert.ok(
+    !extracted.cleanedText.includes('FN_DEF') &&
+      !extracted.cleanedText.includes('MAIN_CONTENT') &&
+      !extracted.cleanedText.includes('FOOTNOTES_TO_TRANSLATE') &&
+      !extracted.cleanedText.includes('FOOTNOTES_REFERENCE_ONLY') &&
+      !extracted.cleanedText.includes('(1-6)'),
+    `Cleaned text must strip all wire envelopes and leaked defs, got:\n${extracted.cleanedText}`
+  );
+
+  const keepMdDefs = extractAndStripInlineFootnoteProtocol('Body\n[^1]: keep me', {
+    stripMarkdownDefinitions: false
+  });
+  assert.ok(keepMdDefs.cleanedText.includes('[^1]: keep me'));
+
+  const envelopeStripped = stripFootnoteWireEnvelopes(
+    '[MAIN_CONTENT]\nHello __FN_REF_2-1__\n[/MAIN_CONTENT]\n[FOOTNOTES_REFERENCE_ONLY]\n[FN_REF_CTX:2-1]\nRef\n[/FN_REF_CTX]\n[/FOOTNOTES_REFERENCE_ONLY]\n[FN_DEF:2-2]\nDrop\n[/FN_DEF]'
+  );
+  assert.equal(envelopeStripped.trim(), 'Hello __FN_REF_2-1__');
+
+  const rawXmlForSalvage = [
+    '<translation_draft>',
+    '[FN_DEF:9-1]',
+    'Draft note 9-1',
+    '[/FN_DEF]',
+    '[FN_DEF:9-2]',
+    'Draft note 9-2 already in final',
+    '</translation_draft>',
+    '<translation>',
+    'Final body __FN_REF_9-1____FN_REF_9-2____FN_REF_9-3__',
+    '[FN_DEF:9-2]',
+    'Final note 9-2',
+    '[/FN_DEF]',
+    '</translation>',
+    '[^9-3]: Trailing markdown note 9-3'
+  ].join('\n');
+  const finalInsideTag = 'Final body __FN_REF_9-1____FN_REF_9-2____FN_REF_9-3__\n[FN_DEF:9-2]\nFinal note 9-2\n[/FN_DEF]';
+  const salvaged = salvageFootnoteDefinitionsIntoTranslation(rawXmlForSalvage, finalInsideTag);
+  assert.ok(salvaged.includes('[FN_DEF:9-1]\nDraft note 9-1\n[/FN_DEF]'));
+  assert.ok(salvaged.includes('[^9-3]: Trailing markdown note 9-3'));
+  assert.equal(
+    (salvaged.match(/\[FN_DEF:9-2\]/g) || []).length,
+    1,
+    'Already-present FN_DEF must not be duplicated during salvage'
+  );
+  assert.equal(
+    salvageFootnoteDefinitionsIntoTranslation('<translation>No notes here</translation>', 'No notes here'),
+    'No notes here'
+  );
+
+  assert.equal(
+    encodeFootnoteSlotsForMarkdown('A__FN_REF_8-1____FN_REF_8-2__B'),
+    'A{{TRANSLITFNSLOT:8-1}}{{TRANSLITFNSLOT:8-2}}B'
+  );
+  assert.equal(
+    stripFootnoteSlotTokens('A__FN_REF_8-1____FN_REF_8-2__ {{TRANSLITFNSLOT:8-3}}B'),
+    'A B'
+  );
+  assert.equal(
+    stripFootnoteSlotTokens('A__FN_REF_8-1__B{{TRANSLITFNSLOT:8-2}}C', ' '),
+    'A B C'
+  );
+
+  const mixedSlots = 'Start __FN_REF_1-1____FN_REF_1-2__ mid {{TRANSLITFNSLOT:fn-1-3}} end [^fn-1-4] repeat __FN_REF_1-1__.';
+  assert.equal(hasFootnoteSlotTokens(mixedSlots), true);
+  assert.equal(hasFootnoteSlotTokens('Plain prose without slots'), false);
+  assert.equal(
+    hasFootnoteSlotTokens('Only [^1]', { includeOpaqueSlots: false, includeMarkdownSafeSlots: false, includeMarkdownRefs: true }),
+    true
+  );
+  assert.equal(
+    hasFootnoteSlotTokens('Only [^1]', { includeOpaqueSlots: true, includeMarkdownSafeSlots: true, includeMarkdownRefs: false }),
+    false
+  );
+  assert.deepEqual(extractAllFootnoteSlotIds(mixedSlots), ['1-1', '1-2', '1-3', '1-4']);
+  const replaced = replaceFootnoteSlotTokens(mixedSlots, (id) => `<${id}>`);
+  assert.equal(replaced, 'Start <1-1><1-2> mid <1-3> end <1-4> repeat <1-1>.');
+
+  const slotTokenRe = new RegExp(`(${getFootnoteSlotTokenPattern()})`, 'g');
+  const slotMatches = 'word__FN_REF_1-1__hello__FN_REF_1-2__ {{TRANSLITFNSLOT:2-1}} [^fn-3]'.match(slotTokenRe);
+  assert.deepEqual(slotMatches, ['__FN_REF_1-1__', '__FN_REF_1-2__', '{{TRANSLITFNSLOT:2-1}}', '[^fn-3]']);
+
+  const protectedRe = new RegExp(`(${getFootnoteProtectedSegmentPattern()})`, 'g');
+  const protectedMatches =
+    'A__FN_REF_1-1__B{{TRANSLITFNSLOT:1-2}}C[^note]D【FN_DEF：1-3】body【/FN_DEF】E'.match(protectedRe);
+  assert.deepEqual(protectedMatches, [
+    '__FN_REF_1-1__',
+    '{{TRANSLITFNSLOT:1-2}}',
+    '[^note]',
+    '【FN_DEF：1-3】body【/FN_DEF】'
+  ]);
+
+  assert.equal(
+    buildCompactFootnotePromptClause(false),
+    'preserve any __FN_REF_{id}__ / [FN_DEF:{id}] tags.'
+  );
+  assert.equal(
+    buildCompactFootnotePromptClause(true),
+    'preserve any __FN_REF_{id}__ / [FN_DEF:{id}] tags. Do NOT repeat [FOOTNOTES_REFERENCE_ONLY] entries.'
+  );
+
+  console.log('✓ Slice 10 (Footnote Wire Protocol Encapsulation) passed!');
+}
+
 async function main() {
   await runSlice1Tests();
   await runSlice2Tests();
@@ -1462,6 +1575,7 @@ async function main() {
   await runSlice7Tests();
   await runSlice8LeakStripAndEncodingTests();
   await runSlice9MultiAnchorAndHiddenTagTests();
+  await runSlice10WireProtocolTests();
   console.log('\n[PASS] ALL_PIPELINE_VERIFICATIONS_SUCCESSFUL');
 }
 

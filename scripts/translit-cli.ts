@@ -12,20 +12,20 @@ import {
 } from '../services/domMutationEngine';
 import { computeStructuralTreeDiff } from '../services/domMutationEngine';
 import { EpubService } from '../services/epubService';
-import { FootnotePool, stripLeakedFootnoteDefinitions } from '../services/footnotePool';
+import { stripLeakedFootnoteDefinitions } from '../services/footnotePool';
 import {
   StyleClassifier,
   buildBookStyleCensus,
   deriveLocalStyleRoles
 } from '../services/styleClassifier';
-import { RECOMMENDED_TRANSLATION_PROMPT, TWO_STEP_BASE_PROMPT } from '../prompts';
+import { BookTranslationSession } from '../services/bookTranslationSession';
+import { InMemorySessionStore } from '../services/persistenceService';
 import {
   AppConfig,
   BilingualMode,
   BookStyleRoleMap,
   Chapter,
-  TokenUsage,
-  TokenUsageStats
+  TokenUsage
 } from '../types';
 import {
   normalizeEpubFilePath,
@@ -34,8 +34,7 @@ import {
   resolveRelativeEpubHref,
   serializeXmlNode
 } from '../utils/domAdapter';
-import { isChapterNonTranslatable, buildPosteriorTextForChapter, buildPosteriorChunksForChapter } from '../utils/chapterUtils';
-import { GlossaryEntry } from '../utils/glossaryUtils';
+import { isChapterNonTranslatable } from '../utils/chapterUtils';
 import { ALL_KNOWN_HTML_TAG_NAMES } from '../utils/htmlStructure';
 
 const FORBIDDEN_HARDCODED_HEX = [
@@ -50,20 +49,6 @@ const FORBIDDEN_HARDCODED_HEX = [
   '#f6f6f4',
   '#d4d4d4'
 ];
-
-const SOURCE_LANG_ZH_MAP: Record<string, string> = {
-  English: '英语',
-  Japanese: '日语',
-  French: '法语',
-  German: '德语',
-  Spanish: '西班牙语',
-  Russian: '俄语',
-  Korean: '韩语',
-  Italian: '意大利语',
-  Portuguese: '葡萄牙语',
-  Latin: '拉丁语',
-  Greek: '希腊语'
-};
 
 interface ParsedArgs {
   positionals: string[];
@@ -216,22 +201,6 @@ function buildCliAiConfig(overrides?: Partial<AppConfig>): AppConfig {
     enableGlossary: true,
     ...overrides
   };
-}
-
-function buildEffectiveSystemInstruction(cfg: AppConfig): string {
-  const rawSource = cfg.sourceLanguage.trim() || 'English';
-  const localizedSource = SOURCE_LANG_ZH_MAP[rawSource] || rawSource;
-  let basePrompt = '';
-  if (cfg.enableProofreading) {
-    basePrompt = TWO_STEP_BASE_PROMPT.replace(/\[SOURCE_LANG\]/g, localizedSource);
-  } else if (cfg.useRecommendedPrompts) {
-    basePrompt = RECOMMENDED_TRANSLATION_PROMPT.replace(/\[SOURCE_LANG\]/g, localizedSource);
-  } else {
-    basePrompt = `你是一位专业的文学翻译专家。请把${localizedSource}内容重写为中文，确保译文生动、地道，并保持原有的段落结构与占位符标签，严禁生成任何标题符号（#）或引用块符号（>）。`;
-  }
-  return cfg.additionalContext
-    ? `${basePrompt}\n\n【书籍元信息与特定翻译要求】\n${cfg.additionalContext}`
-    : basePrompt;
 }
 
 async function extractBookTitleFromOpf(zipBytes: Uint8Array, opfPath: string, fallbackName: string): Promise<string> {
@@ -1545,23 +1514,6 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
   const workingZip = await new JSZip().loadAsync(inputBytes);
   const bookTitle = await extractBookTitleFromOpf(inputBytes, parsed.opfPath, path.basename(inputPath));
 
-  const tokenStats: TokenUsageStats = {
-    promptTokens: 0,
-    cachedTokens: 0,
-    completionTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: 0,
-    requestCount: 0
-  };
-  const recordUsage = (u: TokenUsage) => {
-    tokenStats.promptTokens += u.promptTokens;
-    tokenStats.cachedTokens += u.cachedTokens;
-    tokenStats.completionTokens += u.completionTokens;
-    tokenStats.reasoningTokens += u.reasoningTokens;
-    tokenStats.totalTokens += u.totalTokens;
-    tokenStats.requestCount += 1;
-  };
-
   const aiCfg = buildCliAiConfig({
     apiKey,
     baseUrl,
@@ -1569,8 +1521,13 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
     sourceLanguage: parsed.detectedLanguage || 'English',
     enableProofreading: Boolean(flags.proofread)
   });
-  const aiService = new AiService(aiCfg, recordUsage);
-  const footnotePool = new FootnotePool();
+  const sessionStore = new InMemorySessionStore();
+  const session = new BookTranslationSession({
+    store: sessionStore,
+    config: aiCfg,
+    persistLogs: false
+  });
+  const aiService = new AiService(aiCfg, session.recordTokenUsage);
 
   const bodyHtmls = parsed.chapters
     .filter((c) => !c.isFootnoteSource && Boolean(c.content))
@@ -1599,6 +1556,22 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
     }
   }
 
+  await session.hydrateBook({
+    fileName: path.basename(inputPath),
+    chapters: parsed.chapters,
+    opfPath: parsed.opfPath,
+    opfDir: parsed.opfDir,
+    cssFiles: parsed.cssFiles,
+    cssContents: parsed.cssContents,
+    bookStyleRoles,
+    bookStyleRolesAiDone: !flags['no-style-ai'],
+    originalZip: inputBytes.buffer.slice(
+      inputBytes.byteOffset,
+      inputBytes.byteOffset + inputBytes.byteLength
+    ) as ArrayBuffer,
+    persist: true
+  });
+
   const chaptersSpec = getStringFlag(flags, 'chapters');
   let targetChapters = parsed.chapters.filter(
     (c) => !isChapterNonTranslatable(c, true) && Boolean(c.markdown)
@@ -1622,52 +1595,26 @@ async function cmdTranslate(positionals: string[], flags: Record<string, string 
     throw new Error('No chapters matched for live translation.');
   }
 
-  const effectiveSystemInstruction = buildEffectiveSystemInstruction(aiCfg);
-  let runningGlossary = '';
-  let runningGlossaryEntries: GlossaryEntry[] = [];
-  const translatedIndices = new Set<number>();
+  const targetChapterIndices = targetChapters
+    .map((ch) => parsed.chapters.indexOf(ch))
+    .filter((i) => i >= 0);
 
-  for (let idx = 0; idx < targetChapters.length; idx++) {
-    const ch = targetChapters[idx];
-    const fullBookIdx = parsed.chapters.indexOf(ch);
-    const effectiveIdx = fullBookIdx >= 0 ? fullBookIdx : ch.index;
-    const posteriorText = buildPosteriorTextForChapter(
-      parsed.chapters,
-      effectiveIdx,
-      true
-    );
-    const posteriorBookChunks = buildPosteriorChunksForChapter(
-      parsed.chapters,
-      effectiveIdx,
-      true,
-      (txt) => aiService.splitTextIntoChunks(txt, aiCfg.enableProofreading ? 1800 : undefined)
-    );
-    if (!flags.json) {
-      console.log(`Translating [${ch.index}] ${ch.fileName} ("${ch.title}")...`);
-    }
-    const res = await aiService.translateContent(
-      ch.slottedMarkdown || ch.markdown || '',
-      'Chinese (Simplified)',
-      effectiveSystemInstruction,
-      undefined,
-      [],
-      [],
-      runningGlossary,
-      posteriorText,
-      ch.internalizedFootnotes || {},
-      footnotePool,
-      {
-        initialGlossaryEntries: runningGlossaryEntries,
-        posteriorBookChunks,
-        currentChapterIndex: ch.index
+  const translateResult = await session.translateBook({
+    chapterIndices: targetChapterIndices,
+    persistSession: false,
+    ignoreChapterGuards: Boolean(chaptersSpec),
+    minChapterLength: 1,
+    emitStartLogs: false,
+    emitCompletionSummary: false,
+    onChapterStart: (ch) => {
+      if (!flags.json) {
+        console.log(`Translating [${ch.index}] ${ch.fileName} ("${ch.title}")...`);
       }
-    );
-    ch.translatedMarkdown = res.content;
-    ch.translatedFootnotes = res.translatedFootnotes;
-    if (res.glossary) runningGlossary = res.glossary;
-    if (res.glossaryEntries) runningGlossaryEntries = res.glossaryEntries;
-    translatedIndices.add(ch.index);
-  }
+    }
+  });
+
+  const translatedIndices = new Set<number>(translateResult.translatedChapterIndices);
+  const tokenStats = session.getTokenStats();
 
   const excludeFileNames = parsed.chapters
     .filter((c) => c.isSkippable && !c.isFootnoteSource)

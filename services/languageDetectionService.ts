@@ -1,4 +1,5 @@
 import { franc } from 'franc-min';
+import { stripFootnoteSlotTokens } from './footnotePool';
 
 export type LanguageDetectionSource = 'text' | 'metadata' | 'fallback';
 
@@ -8,7 +9,6 @@ export interface LanguageDetectionResult {
 }
 
 const ISO_TO_LANGUAGE_NAME: Record<string, string> = {
-  // 9 preset languages
   eng: 'English',
   en: 'English',
   jpn: 'Japanese',
@@ -29,7 +29,6 @@ const ISO_TO_LANGUAGE_NAME: Record<string, string> = {
   it: 'Italian',
   por: 'Portuguese',
   pt: 'Portuguese',
-  // Extended languages supported by franc-min & common EPUBs
   cmn: 'Chinese',
   zho: 'Chinese',
   chi: 'Chinese',
@@ -80,10 +79,6 @@ const ISO_TO_LANGUAGE_NAME: Record<string, string> = {
   la: 'Latin',
 };
 
-/**
- * Normalizes an ISO 639-1, ISO 639-3, or BCP-47 language tag (e.g., "en-US", "jpn")
- * to a canonical language name. Returns null for undetermined or empty tags.
- */
 export function normalizeLanguageCode(code?: string | null): string | null {
   if (!code) return null;
   const cleaned = code.trim().toLowerCase();
@@ -106,9 +101,6 @@ export interface ChapterTextLike {
   originalMarkdown?: string | null;
 }
 
-/**
- * Extracts a clean prose sample from chapters for statistical language detection.
- */
 export function extractDetectionSample(
   chapters: ChapterTextLike[],
   maxChars = 4000
@@ -119,10 +111,10 @@ export function extractDetectionSample(
   for (const ch of chapters) {
     const rawText = ch.markdown ?? ch.originalMarkdown;
     if (!rawText) continue;
-    const cleaned = rawText
-      .replace(/\[\[NOTE_[^\]]+\]\]/g, ' ')
-      .replace(/__FN_REF_[A-Za-z0-9_-]+__/g, ' ')
-      .replace(/\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\}/g, ' ')
+    const cleaned = stripFootnoteSlotTokens(
+      rawText.replace(/\[\[NOTE_[^\]]+\]\]/g, ' '),
+      ' '
+    )
       .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
       .replace(/https?:\/\/\S+/g, ' ')
@@ -140,10 +132,6 @@ export function extractDetectionSample(
   return parts.join(' ').slice(0, maxChars).trim();
 }
 
-/**
- * Detects the source language of an EPUB from its chapter text first,
- * falling back to OPF metadata (<dc:language>) and finally 'English'.
- */
 export function detectBookLanguage(
   chapters: ChapterTextLike[],
   opfLanguage?: string | null

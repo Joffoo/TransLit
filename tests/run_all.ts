@@ -17,9 +17,11 @@ const TESTS = [
   'tests/verify_heti_and_pseudo_headings.ts',
   'tests/verify_language_detection.ts',
   'tests/verify_math_svg.ts',
+  'tests/verify_quality_audit.ts',
   'tests/verify_skip_and_reference.ts',
   'tests/verify_sse_streaming.ts',
   'tests/verify_style_classifier.ts',
+  'tests/verify_translation_session.ts',
 ];
 
 interface TestRunResult {

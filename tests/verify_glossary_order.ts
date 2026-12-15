@@ -10,7 +10,11 @@ import {
   filterGlossaryDeltaByPosterior,
   mergeChunkGlossaries,
 } from '../utils/glossaryUtils.ts';
-import { AiService } from '../services/geminiService.ts';
+import {
+  AiService,
+  OpenAiTransportPort,
+  parseTranslationXmlResponse,
+} from '../services/geminiService.ts';
 import { PersistenceService } from '../services/persistenceService.ts';
 import { AppConfig } from '../types.ts';
 
@@ -281,7 +285,6 @@ async function runTests() {
   }
 
   {
-    const origFetch = globalThis.fetch;
     const capturedSystemPrompts: string[] = [];
     const mockResponses = [
       '<translation>[B1] 第一段译文。</translation><glossary>Kahneman=卡尼曼\n1984=一九八四</glossary>',
@@ -290,172 +293,150 @@ async function runTests() {
     ];
     let callIdx = 0;
 
-    (globalThis as any).fetch = async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body || '{}'));
-      const sysMsg = body.messages?.find((m: any) => m.role === 'system')?.content || '';
-      capturedSystemPrompts.push(sysMsg);
-      return {
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        text: async () =>
-          JSON.stringify({
-            choices: [{ message: { content: mockResponses[callIdx++] || mockResponses[2] } }],
-          }),
-      };
+    const transport: OpenAiTransportPort = {
+      async completeChat(req) {
+        const sysMsg = req.messages.find((m) => m.role === 'system')?.content || '';
+        capturedSystemPrompts.push(sysMsg);
+        return { content: mockResponses[callIdx++] || mockResponses[2] };
+      },
+      async listModels() {
+        return [];
+      },
     };
 
-    try {
-      const cfg: AppConfig = {
-        apiKey: 'test-key',
-        baseUrl: 'https://mock.local/v1',
-        modelName: 'mock-model',
-        sourceLanguage: 'English',
-        additionalContext: '',
-        enableProofreading: false,
-        useRecommendedPrompts: false,
-        smartSkip: true,
-        enableGlossary: true,
-      };
-      const ai = new AiService(cfg);
-      const chunk0 = `${'X'.repeat(2400)} Kahneman wrote about 1984.`;
-      const chunk1 = `${'Y'.repeat(2400)} Kahneman and 1984 led Alpha and 007.`;
-      const chunk2 = `${'Z'.repeat(2400)} Later Alpha met 007 and Zebra.`;
-      const content = `${chunk0}\n\n${chunk1}\n\n${chunk2}`;
+    const cfg: AppConfig = {
+      apiKey: 'test-key',
+      baseUrl: 'https://mock.local/v1',
+      modelName: 'mock-model',
+      sourceLanguage: 'English',
+      additionalContext: '',
+      enableProofreading: false,
+      useRecommendedPrompts: false,
+      smartSkip: true,
+      enableGlossary: true,
+    };
+    const ai = new AiService(cfg, undefined, undefined, { transport });
+    const chunk0 = `${'X'.repeat(2400)} Kahneman wrote about 1984.`;
+    const chunk1 = `${'Y'.repeat(2400)} Kahneman and 1984 led Alpha and 007.`;
+    const chunk2 = `${'Z'.repeat(2400)} Later Alpha met 007 and Zebra.`;
+    const content = `${chunk0}\n\n${chunk1}\n\n${chunk2}`;
 
-      const res = await ai.translateContent(
-        content,
-        'Chinese (Simplified)',
-        'System Base',
-        undefined,
-        [],
-        [],
-        'Zebra=斑马',
-        'Zebra, Kahneman, 1984, Alpha, and 007 appear later.'
-      );
+    const res = await ai.translateContent(
+      content,
+      'Chinese (Simplified)',
+      'System Base',
+      undefined,
+      [],
+      [],
+      'Zebra=斑马',
+      'Zebra, Kahneman, 1984, Alpha, and 007 appear later.'
+    );
 
-      assert.equal(capturedSystemPrompts.length, 3);
-      assert.ok(
-        capturedSystemPrompts[0].endsWith('CURRENT GLOSSARY:\nZebra=斑马'),
-        'Chunk 0 should start with initial glossary'
-      );
-      assert.ok(
-        capturedSystemPrompts[1].startsWith(capturedSystemPrompts[0]),
-        'Chunk 1 system prompt MUST share byte-for-byte prefix with Chunk 0 (Prefix Caching)'
-      );
-      assert.ok(
-        capturedSystemPrompts[1].endsWith('CURRENT GLOSSARY:\nZebra=斑马\nKahneman=卡尼曼\n1984=一九八四'),
-        `Unexpected chunk 1 glossary tail: ${capturedSystemPrompts[1].slice(-120)}`
-      );
-      assert.ok(
-        capturedSystemPrompts[2].startsWith(capturedSystemPrompts[1]),
-        'Chunk 2 system prompt MUST share byte-for-byte prefix with Chunk 1 (Prefix Caching)'
-      );
-      assert.ok(
-        capturedSystemPrompts[2].endsWith(
-          'CURRENT GLOSSARY:\nZebra=斑马\nKahneman=卡尼曼\n1984=一九八四\nAlpha=阿尔法\n007=邦德'
-        ),
-        `Unexpected chunk 2 glossary tail: ${capturedSystemPrompts[2].slice(-160)}`
-      );
-      assert.equal(
-        res.glossary,
-        'Zebra=斑马\nKahneman=卡尼曼\n1984=一九八四\nAlpha=阿尔法\n007=邦德'
-      );
-      console.log('  [PASS] AiService.translateContent maintains strict append-only Prefix Caching');
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    assert.equal(capturedSystemPrompts.length, 3);
+    assert.ok(
+      capturedSystemPrompts[0].endsWith('CURRENT GLOSSARY:\nZebra=斑马'),
+      'Chunk 0 should start with initial glossary'
+    );
+    assert.ok(
+      capturedSystemPrompts[1].startsWith(capturedSystemPrompts[0]),
+      'Chunk 1 system prompt MUST share byte-for-byte prefix with Chunk 0 (Prefix Caching)'
+    );
+    assert.ok(
+      capturedSystemPrompts[1].endsWith('CURRENT GLOSSARY:\nZebra=斑马\nKahneman=卡尼曼\n1984=一九八四'),
+      `Unexpected chunk 1 glossary tail: ${capturedSystemPrompts[1].slice(-120)}`
+    );
+    assert.ok(
+      capturedSystemPrompts[2].startsWith(capturedSystemPrompts[1]),
+      'Chunk 2 system prompt MUST share byte-for-byte prefix with Chunk 1 (Prefix Caching)'
+    );
+    assert.ok(
+      capturedSystemPrompts[2].endsWith(
+        'CURRENT GLOSSARY:\nZebra=斑马\nKahneman=卡尼曼\n1984=一九八四\nAlpha=阿尔法\n007=邦德'
+      ),
+      `Unexpected chunk 2 glossary tail: ${capturedSystemPrompts[2].slice(-160)}`
+    );
+    assert.equal(
+      res.glossary,
+      'Zebra=斑马\nKahneman=卡尼曼\n1984=一九八四\nAlpha=阿尔法\n007=邦德'
+    );
+    console.log('  [PASS] AiService.translateContent maintains strict append-only Prefix Caching');
   }
 
   {
-    const origFetch = globalThis.fetch;
     const seenSysPrompts: string[] = [];
 
-    (globalThis as any).fetch = async (_url: string, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body || '{}'));
-      const sysMsg = body.messages?.find((m: any) => m.role === 'system')?.content || '';
-      seenSysPrompts.push(sysMsg);
-      const llmReply = [
-        'Explanation: cleaned list below',
-        '1984=一九八四',
-        'Alpha=阿尔法',
-        'alex=亚历克斯',
-        'Zebra=斑马',
-      ].join('\n');
-      return {
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        text: async () =>
-          JSON.stringify({
-            choices: [{ message: { content: llmReply } }],
-          }),
-      };
+    const transport: OpenAiTransportPort = {
+      async completeChat(req) {
+        const sysMsg = req.messages.find((m) => m.role === 'system')?.content || '';
+        seenSysPrompts.push(sysMsg);
+        const llmReply = [
+          'Explanation: cleaned list below',
+          '1984=一九八四',
+          'Alpha=阿尔法',
+          'alex=亚历克斯',
+          'Zebra=斑马',
+        ].join('\n');
+        return { content: llmReply };
+      },
+      async listModels() {
+        return [];
+      },
     };
 
-    try {
-      const cfg: AppConfig = {
-        apiKey: 'test-key',
-        baseUrl: 'https://mock.local/v1',
-        modelName: 'mock-model',
-        sourceLanguage: 'English',
-        additionalContext: '',
-        enableProofreading: false,
-        useRecommendedPrompts: false,
-        smartSkip: true,
-        enableGlossary: true,
-      };
-      const ai = new AiService(cfg);
-      const inputGlossary = [
-        'Zebra=斑马',
-        'heroin=海洛因',
-        'Alex=亚历克斯(女)',
-        '1984=一九八四',
-        'Alpha=阿尔法',
-      ].join('\n');
+    const cfg: AppConfig = {
+      apiKey: 'test-key',
+      baseUrl: 'https://mock.local/v1',
+      modelName: 'mock-model',
+      sourceLanguage: 'English',
+      additionalContext: '',
+      enableProofreading: false,
+      useRecommendedPrompts: false,
+      smartSkip: true,
+      enableGlossary: true,
+    };
+    const ai = new AiService(cfg, undefined, undefined, { transport });
+    const inputGlossary = [
+      'Zebra=斑马',
+      'heroin=海洛因',
+      'Alex=亚历克斯(女)',
+      '1984=一九八四',
+      'Alpha=阿尔法',
+    ].join('\n');
 
-      const optAll = await ai.optimizeGlossary(inputGlossary);
-      assert.equal(
-        optAll,
-        'Zebra=斑马\nAlex=亚历克斯(女)\n1984=一九八四\nAlpha=阿尔法'
-      );
+    const optAll = await ai.optimizeGlossary(inputGlossary);
+    assert.equal(
+      optAll,
+      'Zebra=斑马\nAlex=亚历克斯(女)\n1984=一九八四\nAlpha=阿尔法'
+    );
 
-      const optInc = await ai.optimizeIncrementalGlossary(inputGlossary);
-      assert.equal(
-        optInc,
-        'Zebra=斑马\nAlex=亚历克斯(女)\n1984=一九八四\nAlpha=阿尔法'
-      );
+    const optInc = await ai.optimizeIncrementalGlossary(inputGlossary);
+    assert.equal(
+      optInc,
+      'Zebra=斑马\nAlex=亚历克斯(女)\n1984=一九八四\nAlpha=阿尔法'
+    );
 
-      assert.ok(seenSysPrompts[0].includes('严格保持原序'), 'Full optimizer prompt must instruct order preservation');
-      assert.ok(seenSysPrompts[1].includes('严格保持原序'), 'Incremental optimizer prompt must instruct order preservation');
+    assert.ok(seenSysPrompts[0].includes('严格保持原序'), 'Full optimizer prompt must instruct order preservation');
+    assert.ok(seenSysPrompts[1].includes('严格保持原序'), 'Incremental optimizer prompt must instruct order preservation');
 
-      const callsBeforeEmpty = seenSysPrompts.length;
-      assert.equal(await ai.optimizeGlossary('   \n  '), '');
-      assert.equal(await ai.optimizeIncrementalGlossary(''), '');
-      assert.equal(seenSysPrompts.length, callsBeforeEmpty, 'Empty optimizer input must not invoke LLM');
+    const callsBeforeEmpty = seenSysPrompts.length;
+    assert.equal(await ai.optimizeGlossary('   \n  '), '');
+    assert.equal(await ai.optimizeIncrementalGlossary(''), '');
+    assert.equal(seenSysPrompts.length, callsBeforeEmpty, 'Empty optimizer input must not invoke LLM');
 
-      (globalThis as any).fetch = async () => ({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        text: async () =>
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content:
-                    '<translation>已完成去重</translation><glossary>- 1984=一九八四\n- Zebra=斑马</glossary>',
-                },
-              },
-            ],
-          }),
-      });
-      const optXml = await ai.optimizeGlossary('Zebra=斑马\n1984=一九八四');
-      assert.equal(optXml, 'Zebra=斑马\n1984=一九八四');
-      console.log('  [PASS] AiService.optimizeGlossary & optimizeIncrementalGlossary preserve strict chronological order');
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    const xmlTransport: OpenAiTransportPort = {
+      async completeChat() {
+        return {
+          content: '<translation>已完成去重</translation><glossary>- 1984=一九八四\n- Zebra=斑马</glossary>',
+        };
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const aiXml = new AiService(cfg, undefined, undefined, { transport: xmlTransport });
+    const optXml = await aiXml.optimizeGlossary('Zebra=斑马\n1984=一九八四');
+    assert.equal(optXml, 'Zebra=斑马\n1984=一九八四');
+    console.log('  [PASS] AiService.optimizeGlossary & optimizeIncrementalGlossary preserve strict chronological order');
   }
 
   {
@@ -544,9 +525,8 @@ async function runTests() {
       smartSkip: true,
       enableGlossary: true,
     };
-    const ai = new AiService(baseCfg);
     const parse = (raw: string): { translation: string; glossary?: string } =>
-      (ai as any).parseResponse(raw);
+      parseTranslationXmlResponse(raw);
 
     const case1 = parse(
       '[B1] “可真正能从中受益的人，却没有得到他们应得的东西。”\n\n<glossary> Regina Barzilay=雷吉娜·巴尔齐莱(女) </glossary>'
@@ -590,45 +570,35 @@ async function runTests() {
     assert.equal(case6.translation, '[B1] 围栏内正文。');
     assert.equal(case6.glossary, 'Bar=巴尔');
 
-    const origFetch = globalThis.fetch;
-    try {
-      (globalThis as any).fetch = async () => ({
-        ok: true,
-        status: 200,
-        headers: new Headers({ 'content-type': 'application/json' }),
-        text: async () =>
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content:
-                    '[B1] “可真正能从中受益的人，却没有得到他们应得的东西。”\n\n<glossary> Regina Barzilay=雷吉娜·巴尔齐莱(女) </glossary>',
-                },
-              },
-            ],
-          }),
-      });
-
-      const res = await ai.translateContent(
-        'But the people who could actually benefit from it were not getting what they deserved, thought Regina Barzilay.',
-        'Chinese',
-        'Translate cleanly.',
-        undefined,
-        [],
-        [],
-        '',
-        'Later chapter mentions Regina Barzilay again.'
-      );
-      assert.ok(!res.content.includes('<glossary>'));
-      assert.ok(!res.content.includes('</glossary>'));
-      assert.equal(res.glossary, 'Regina Barzilay=雷吉娜·巴尔齐莱(女)');
-      assert.deepEqual(
-        res.glossaryEntries.map((e) => `${e.key}=${e.value}`),
-        ['Regina Barzilay=雷吉娜·巴尔齐莱(女)']
-      );
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+    const transport: OpenAiTransportPort = {
+      async completeChat() {
+        return {
+          content:
+            '[B1] “可真正能从中受益的人，却没有得到他们应得的东西。”\n\n<glossary> Regina Barzilay=雷吉娜·巴尔齐莱(女) </glossary>',
+        };
+      },
+      async listModels() {
+        return [];
+      },
+    };
+    const ai = new AiService(baseCfg, undefined, undefined, { transport });
+    const res = await ai.translateContent(
+      'But the people who could actually benefit from it were not getting what they deserved, thought Regina Barzilay.',
+      'Chinese',
+      'Translate cleanly.',
+      undefined,
+      [],
+      [],
+      '',
+      'Later chapter mentions Regina Barzilay again.'
+    );
+    assert.ok(!res.content.includes('<glossary>'));
+    assert.ok(!res.content.includes('</glossary>'));
+    assert.equal(res.glossary, 'Regina Barzilay=雷吉娜·巴尔齐莱(女)');
+    assert.deepEqual(
+      res.glossaryEntries.map((e) => `${e.key}=${e.value}`),
+      ['Regina Barzilay=雷吉娜·巴尔齐莱(女)']
+    );
     console.log('  [PASS] parseResponse & translateContent strip/extract <glossary> even without <translation> wrapper');
   }
 

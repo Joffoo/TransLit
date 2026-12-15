@@ -11,6 +11,26 @@ import { DomMutationEngine } from './domMutationEngine';
 export const FOOTNOTE_SLOT_PROMPT_CONSTRAINT =
   '请严格保留形如 __FN_REF_{id}__ 的占位符，严禁翻译、增删或篡改其拼写与大小写。';
 
+const MAIN_CONTENT_BLOCK_RE =
+  /(?:\[|【)\s*MAIN_CONTENT\s*(?:\]|】)([\s\S]*?)(?:\[|【)\s*[\/／]\s*MAIN_CONTENT\s*(?:\]|】)/i;
+const MAIN_CONTENT_TAG_RE = /(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi;
+const FOOTNOTES_TO_TRANSLATE_BLOCK_RE =
+  /(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi;
+const FOOTNOTES_REFERENCE_ONLY_BLOCK_RE =
+  /(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi;
+const FN_REF_CTX_BLOCK_RE =
+  /(?:\[|【)\s*FN_REF_CTX[:：][^\]】]+?(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_REF_CTX\s*(?:\]|】)|$)/gi;
+const FN_DEF_BLOCK_RE =
+  /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi;
+const FN_DEF_SALVAGE_RE =
+  /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|(?:<\/translation(?:_draft)?>)|$)/gi;
+const MD_FN_DEF_BLOCK_RE =
+  /(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g;
+const MD_FN_DEF_SALVAGE_RE =
+  /(?:^|\n)((?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|(?:<\/translation(?:_draft)?>)|$))/g;
+const OPAQUE_SLOT_CAPTURE_RE = /__FN_REF_([A-Za-z0-9_-]+?)__/g;
+const SLOT_STRIP_RE = /(?:__FN_REF_[A-Za-z0-9_-]+?__|\{\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\}\})/g;
+
 export interface TranslatedFootnote {
   footnoteId: string;
   canonicalKey?: string;
@@ -61,30 +81,240 @@ export function extractFootnoteSlots(text: string): string[] {
   return matches.map((m) => m[1]);
 }
 
-/**
- * Detects whether a footnote's text is predominantly a URL, citation link, or code snippet.
- * When the model outputs verbatim URLs/code, it should be adopted rather than rejected as untranslated.
- */
+export interface FootnoteSlotMatchOptions {
+  includeOpaqueSlots?: boolean;
+  includeMarkdownSafeSlots?: boolean;
+  includeMarkdownRefs?: boolean;
+}
+
+export interface InlineFootnoteProtocolOptions {
+  existingFootnotes?: Record<string, string>;
+  knownFootnoteIds?: string[];
+  stripMarkdownDefinitions?: boolean;
+}
+
+export interface InlineFootnoteProtocolResult {
+  cleanedText: string;
+  footnotes: Record<string, string>;
+}
+
+export function getFootnoteSlotTokenPattern(): string {
+  return '__FN_REF_[A-Za-z0-9_-]+?__|\\{\\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\\}\\}|\\[\\^(?:fn-)?[A-Za-z0-9_-]+\\]';
+}
+
+export function getFootnoteProtectedSegmentPattern(): string {
+  return '\\{\\{TRANSLITFNSLOT:[A-Za-z0-9_-]+\\}\\}|__FN_REF_[A-Za-z0-9_-]+?__|\\[\\^[^\\]]+\\]|(?:\\[|【)\\s*FN_DEF[:：][\\s\\S]*?(?:(?:\\[|【)\\s*[\\/／]\\s*FN_DEF\\s*(?:\\]|】)|$)';
+}
+
+export function buildCompactFootnotePromptClause(hasReferenceOnlyFootnotes: boolean): string {
+  const refNoteGuard = hasReferenceOnlyFootnotes
+    ? ' Do NOT repeat [FOOTNOTES_REFERENCE_ONLY] entries.'
+    : '';
+  return `preserve any __FN_REF_{id}__ / [FN_DEF:{id}] tags.${refNoteGuard}`;
+}
+
+export function hasFootnoteSlotTokens(
+  text: string,
+  options?: FootnoteSlotMatchOptions
+): boolean {
+  if (!text) return false;
+  const includeOpaque = options?.includeOpaqueSlots !== false;
+  const includeMarkdownSafe = options?.includeMarkdownSafeSlots !== false;
+  const includeMarkdownRefs = options?.includeMarkdownRefs !== false;
+  return (
+    (includeOpaque && text.includes('__FN_REF_')) ||
+    (includeMarkdownSafe && text.includes('TRANSLITFNSLOT:')) ||
+    (includeMarkdownRefs && text.includes('[^'))
+  );
+}
+
+function buildSlotCaptureRegex(options?: FootnoteSlotMatchOptions): RegExp | null {
+  const includeOpaque = options?.includeOpaqueSlots !== false;
+  const includeMarkdownSafe = options?.includeMarkdownSafeSlots !== false;
+  const includeMarkdownRefs = options?.includeMarkdownRefs !== false;
+  const branches: string[] = [];
+  if (includeMarkdownSafe) {
+    branches.push('\\{\\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\\}\\}');
+  }
+  if (includeOpaque) {
+    branches.push('__FN_REF_([A-Za-z0-9_-]+?)__');
+  }
+  if (includeMarkdownRefs) {
+    branches.push('\\[\\^(?:fn-)?([A-Za-z0-9_-]+)\\]');
+  }
+  if (branches.length === 0) return null;
+  return new RegExp(`(?:${branches.join('|')})`, 'g');
+}
+
+export function encodeFootnoteSlotsForMarkdown(text: string): string {
+  if (!text || !text.includes('__FN_REF_')) return text;
+  return text.replace(OPAQUE_SLOT_CAPTURE_RE, (_, id) => `{{TRANSLITFNSLOT:${id}}}`);
+}
+
+export function stripFootnoteSlotTokens(text: string, replacement: string = ''): string {
+  if (!text || (!text.includes('__FN_REF_') && !text.includes('TRANSLITFNSLOT:'))) {
+    return text;
+  }
+  return text.replace(SLOT_STRIP_RE, replacement);
+}
+
+export function replaceFootnoteSlotTokens(
+  text: string,
+  replacer: (cleanId: string, fullMatch: string) => string,
+  options?: FootnoteSlotMatchOptions
+): string {
+  if (!hasFootnoteSlotTokens(text, options)) return text;
+  const regex = buildSlotCaptureRegex(options);
+  if (!regex) return text;
+  return text.replace(regex, (fullMatch, ...args) => {
+    const captureGroups = args.slice(0, -2);
+    const rawId =
+      captureGroups.find((g): g is string => typeof g === 'string' && g.length > 0) || '';
+    const cleanId = rawId.trim().replace(/^fn-/, '');
+    return replacer(cleanId, fullMatch);
+  });
+}
+
+export function extractAllFootnoteSlotIds(
+  text: string,
+  options?: FootnoteSlotMatchOptions
+): string[] {
+  if (!hasFootnoteSlotTokens(text, options)) return [];
+  const regex = buildSlotCaptureRegex(options);
+  if (!regex) return [];
+  const slots: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const rawId = match.slice(1).find((g): g is string => typeof g === 'string' && g.length > 0);
+    if (rawId) {
+      slots.push(rawId.trim().replace(/^fn-/, ''));
+    }
+  }
+  return slots.length > 1 ? Array.from(new Set(slots)) : slots;
+}
+
+export function stripFootnoteWireEnvelopes(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(FOOTNOTES_TO_TRANSLATE_BLOCK_RE, '')
+    .replace(FOOTNOTES_REFERENCE_ONLY_BLOCK_RE, '')
+    .replace(FN_DEF_BLOCK_RE, '')
+    .replace(FN_REF_CTX_BLOCK_RE, '')
+    .replace(MAIN_CONTENT_TAG_RE, '');
+}
+
+export function extractAndStripInlineFootnoteProtocol(
+  text: string,
+  options?: InlineFootnoteProtocolOptions
+): InlineFootnoteProtocolResult {
+  const footnotes: Record<string, string> = { ...(options?.existingFootnotes || {}) };
+  let cleanedText = text || '';
+  if (!cleanedText) {
+    return { cleanedText, footnotes };
+  }
+
+  cleanedText = cleanedText.replace(FN_DEF_BLOCK_RE, (_, rawId, body) => {
+    const cleanId = String(rawId).trim().replace(/^fn-/, '');
+    footnotes[cleanId] = String(body).trim();
+    return '';
+  });
+
+  cleanedText = cleanedText
+    .replace(FOOTNOTES_TO_TRANSLATE_BLOCK_RE, '')
+    .replace(FOOTNOTES_REFERENCE_ONLY_BLOCK_RE, '')
+    .replace(FN_REF_CTX_BLOCK_RE, '')
+    .replace(MAIN_CONTENT_TAG_RE, '');
+
+  if (options?.stripMarkdownDefinitions !== false) {
+    cleanedText = cleanedText.replace(MD_FN_DEF_BLOCK_RE, (_, rawId, defText) => {
+      const cleanId = String(rawId).trim().replace(/^fn-/, '');
+      if (!footnotes[cleanId]) {
+        footnotes[cleanId] = String(defText).trim();
+      }
+      return '';
+    });
+  }
+
+  const knownIds = options?.knownFootnoteIds;
+  if (knownIds && knownIds.length > 0 && cleanedText) {
+    const strippedLeaks = stripLeakedFootnoteDefinitions(cleanedText, knownIds);
+    if (strippedLeaks.cleanedText !== cleanedText) {
+      cleanedText = strippedLeaks.cleanedText;
+      for (const [fnId, fnText] of Object.entries(strippedLeaks.extractedDefs)) {
+        if (!footnotes[fnId] && fnText) {
+          footnotes[fnId] = fnText;
+        }
+      }
+    }
+  }
+
+  return { cleanedText, footnotes };
+}
+
+export function salvageFootnoteDefinitionsIntoTranslation(
+  rawResponse: string,
+  extractedTranslation: string
+): string {
+  if (!rawResponse) return extractedTranslation;
+
+  const salvagedMap = new Map<string, string>();
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const fnDefRegex = new RegExp(FN_DEF_SALVAGE_RE.source, FN_DEF_SALVAGE_RE.flags);
+  let fnMatch: RegExpExecArray | null;
+  while ((fnMatch = fnDefRegex.exec(rawResponse)) !== null) {
+    const fnId = fnMatch[1].trim();
+    const fnBody = fnMatch[2].trim();
+    const escapedId = escapeRegex(fnId);
+    const alreadyInTranslation = new RegExp(
+      `(?:\\[|【)\\s*FN_DEF[:：]\\s*${escapedId}\\s*(?:\\]|】)`,
+      'i'
+    ).test(extractedTranslation);
+    if (!alreadyInTranslation && fnBody) {
+      salvagedMap.set(fnId.toLowerCase(), `[FN_DEF:${fnId}]\n${fnBody}\n[/FN_DEF]`);
+    }
+  }
+
+  const mdDefRegex = new RegExp(MD_FN_DEF_SALVAGE_RE.source, MD_FN_DEF_SALVAGE_RE.flags);
+  let mdMatch: RegExpExecArray | null;
+  while ((mdMatch = mdDefRegex.exec(rawResponse)) !== null) {
+    const fullMdBlock = mdMatch[1].trim();
+    const mdId = mdMatch[2].trim();
+    const escapedId = escapeRegex(mdId);
+    const alreadyInTranslation =
+      new RegExp(
+        `(?:^|\\n)(?:\\[|【|〔)\\s*\\^\\s*(?:fn-)?${escapedId}\\s*(?:\\]|】|〕)[:：]`,
+        'i'
+      ).test(extractedTranslation) ||
+      new RegExp(`(?:\\[|【)\\s*FN_DEF[:：]\\s*${escapedId}\\s*(?:\\]|】)`, 'i').test(
+        extractedTranslation
+      );
+    if (!alreadyInTranslation && fullMdBlock) {
+      salvagedMap.set(mdId.toLowerCase(), fullMdBlock);
+    }
+  }
+
+  if (salvagedMap.size > 0) {
+    return `${extractedTranslation}\n\n${Array.from(salvagedMap.values()).join('\n\n')}`;
+  }
+  return extractedTranslation;
+}
+
 export function isPureUrlOrCode(text: string): boolean {
   if (!text) return false;
   const trimmed = text.trim();
-  // Markdown autolink <http(s)://...> or <mailto:...>
   if (/^<(?:https?:\/\/|mailto:)[^\s>]+>$/i.test(trimmed)) {
     return true;
   }
-  // Pure URL or starting with http(s):// or www.
   if (/^(?:https?:\/\/|www\.)[^\s<>"'{}|\\^`]+$/i.test(trimmed)) {
     return true;
   }
-  // Markdown link [text](url) where url is pure http
   if (/^\[[^\]]+\]\((?:https?:\/\/|www\.)[^\s)]+\)$/i.test(trimmed)) {
     return true;
   }
-  // Fenced code block or inline code
   if (/^```[\s\S]*```$/.test(trimmed) || /^`[^`]+`$/.test(trimmed)) {
     return true;
   }
-  // Multiple URLs, DOI references, or code-like statements
   if (/^(?:(?:https?:\/\/|www\.|doi:)\S+\s*)+$/i.test(trimmed) || /^10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+$/i.test(trimmed)) {
     return true;
   }
@@ -96,11 +326,6 @@ export interface LeakedFootnoteStripResult {
   extractedDefs: Record<string, string>;
 }
 
-/**
- * Strips leaked inline/end-of-body footnote definitions such as `(8-1) ...`, `(8 -1) ...`,
- * `<sup>(8 -1)</sup> ...`, or `注 8-1：...` for known chapter footnote IDs from translated prose,
- * returning both the cleaned prose and salvaged footnote definitions.
- */
 export function stripLeakedFootnoteDefinitions(
   text: string,
   knownIds: string[]
@@ -121,8 +346,6 @@ export function stripLeakedFootnoteDefinitions(
     return { cleanedText: text, extractedDefs };
   }
 
-  // Count how many known IDs map to each natural suffix so unambiguous natural numbers
-  // with explicit keyword prefixes (e.g. "脚注 1：...", "注 2: ...") are also stripped safely.
   const naturalSuffixCount = new Map<string, number>();
   for (const cleanId of normalizedIds) {
     const suffix = cleanId.includes('-') ? cleanId.split('-').pop()! : cleanId;
@@ -192,11 +415,6 @@ export function stripLeakedFootnoteDefinitions(
   return { cleanedText: cleaned, extractedDefs };
 }
 
-/**
- * Validates that all __FN_REF_{id}__ slots from `originalText` are present in `translatedText`.
- * Automatically repairs casing/whitespace corruption (e.g. `__fn_ref_ 0-1 __`) and re-attaches
- * any accidentally dropped slot tokens back to their corresponding paragraphs so footnote links never break.
- */
 export function validateAndRepairSlots(
   originalText: string,
   translatedText: string
@@ -215,13 +433,11 @@ export function validateAndRepairSlots(
   const initialPresent = extractFootnoteSlots(translatedText);
   const isInitiallyValid = hasMatchingSlotCounts(expectedIds, initialPresent);
 
-  // Step 1: Normalize mangled slot syntax (case changes, spaces around underscores, fullwidth underscores)
   let repaired = translatedText.replace(
     /[_＿]{1,2}\s*fn\s*[_＿]\s*ref\s*[_＿]\s*((?:[A-Za-z0-9-]|_(?=[A-Za-z0-9-]))+)\s*[_＿]{1,2}/gi,
     (_, rawId) => `__FN_REF_${String(rawId).trim().replace(/^[_＿]+|[_＿]+$/g, '')}__`
   );
 
-  // Reconcile present slots against expected IDs
   const presentSlots = extractFootnoteSlots(repaired);
   const remainingNeeded = [...expectedIds];
   for (const slot of presentSlots) {
@@ -231,7 +447,6 @@ export function validateAndRepairSlots(
     }
   }
 
-  // Normalize if LLM emitted natural-number slots like __FN_REF_1__ instead of __FN_REF_28-1__
   if (remainingNeeded.length > 0) {
     repaired = repaired.replace(
       /__FN_REF_([A-Za-z0-9_-]+?)__/g,
@@ -256,15 +471,12 @@ export function validateAndRepairSlots(
     );
   }
 
-  // Also normalize if LLM converted __FN_REF_0-1__ to [^0-1], [^1], [^fn-0-1] or [^1] in sequence
   repaired = repaired.replace(
     /(?:\[|【|〔)\s*\^\s*(?:fn-)?([A-Za-z0-9_-]+)\s*(?:\]|】|〕)(?!\s*[:：])/g,
     (_, rawId) => {
       const candidate = String(rawId).trim();
-      // Level 1: Exact match with an ID in remainingNeeded
       let matchIdx = remainingNeeded.indexOf(candidate);
 
-      // Level 2: Natural number match (e.g. candidate "1" matches "28-1" or "fn-28-1")
       if (matchIdx === -1) {
         matchIdx = remainingNeeded.findIndex((id) => {
           const naturalNum = id.split('-').pop();
@@ -272,7 +484,6 @@ export function validateAndRepairSlots(
         });
       }
 
-      // Level 3: Positional order fallback among remainingNeeded slots
       if (matchIdx === -1 && remainingNeeded.length > 0) {
         matchIdx = 0;
       }
@@ -286,9 +497,6 @@ export function validateAndRepairSlots(
     }
   );
 
-  // Normalize explicit localized inline footnote citations (e.g. "（脚注 1）", "(注 2)", "[Note 3]")
-  // and bare tortoise-shell footnote markers ("〔1〕") when matching an expected slot,
-  // leaving definitions (followed by colon) untouched.
   const consumeMatchingSlotId = (rawId: string): string | null => {
     const candidate = String(rawId).trim();
     let matchIdx = remainingNeeded.indexOf(candidate);
@@ -328,7 +536,6 @@ export function validateAndRepairSlots(
   const missingIds: string[] = [];
   const repairedIds: string[] = [];
 
-  // Count occurrences
   const expectedCounts = countOccurrences(expectedIds);
   const currentCounts = countOccurrences(afterNormalizeIds);
 
@@ -341,7 +548,6 @@ export function validateAndRepairSlots(
     }
   }
 
-  // Step 2: Re-inject any still-missing slots into their corresponding paragraphs (or end of text for single-block chunks)
   if (missingIds.length > 0) {
     const origParas = originalText
       .split(/\r?\n\s*\r?\n/)
@@ -565,10 +771,6 @@ export class FootnotePool {
     return new Map(this.poolById);
   }
 
-  /**
-   * Rehydrates the FootnotePool from persisted chapter snapshots.
-   * Restores both cleanId and canonicalKey mappings to ensure seamless resuming and retrying.
-   */
   public restoreFromChapters(
     chapters: Array<{
       translatedFootnotes?: Record<string, string>;
@@ -595,11 +797,6 @@ export class FootnotePool {
     }
   }
 
-  /**
-   * Parses chapter XHTML into leaf DOM block elements (`p`, `td`, `h1-h6`, `li`, `blockquote`, etc.),
-   * replacing in-text footnote anchors with opaque `__FN_REF_{id}__` slots and recording
-   * referenced footnote IDs per block.
-   */
   public parseChapterToBlocks(
     chapterHtml: string,
     internalizedFootnotes: Record<string, FootnoteNode> = {}
@@ -628,7 +825,6 @@ export class FootnotePool {
     const hasInternalizedNotes = Object.keys(internalizedFootnotes).length > 0;
 
     topElements.forEach((el) => {
-      // Skip standalone footnote aside/div blocks if footnotes were already internalized
       const epubType = el.getAttribute('epub:type') || el.getAttribute('role') || '';
       const cls = el.getAttribute('class') || '';
       if (
@@ -679,11 +875,6 @@ export class FootnotePool {
     return result;
   }
 
-  /**
-   * Formats a dual-channel chunk payload combining body text (`[MAIN_CONTENT]`),
-   * pending footnotes to translate (`[FOOTNOTES_TO_TRANSLATE]`), and already-translated
-   * reference-only footnotes (`[FOOTNOTES_REFERENCE_ONLY]`).
-   */
   public formatDualChannelPayload(
     slottedBodyMarkdown: string,
     pendingFootnotes: FootnoteNode[],
@@ -719,10 +910,6 @@ export class FootnotePool {
     return parts.join('\n\n');
   }
 
-  /**
-   * Parses the LLM response for a dual-channel chunk payload, extracting the
-   * translated main body and each newly translated footnote definition.
-   */
   public parseDualChannelResponse(
     rawResponse: string,
     expectedBodyOriginal: string,
@@ -741,8 +928,7 @@ export class FootnotePool {
     }
     const rawDefs: ExtractedDef[] = [];
 
-    // 1. Extract [FN_DEF:id]...[/FN_DEF] (supports fullwidth colons, Chinese brackets, whitespace, and optional closing tag)
-    const fnDefRegex = /(?:\[|【)\s*FN_DEF[:：]\s*([^\]】]+?)\s*(?:\]|】)([\s\S]*?)(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi;
+    const fnDefRegex = new RegExp(FN_DEF_BLOCK_RE.source, FN_DEF_BLOCK_RE.flags);
     let match: RegExpExecArray | null;
     while ((match = fnDefRegex.exec(rawResponse)) !== null) {
       const id = match[1].trim().replace(/^fn-/, '');
@@ -752,8 +938,7 @@ export class FootnotePool {
       }
     }
 
-    // 2. Extract standard Markdown footnotes [^id]: text (supports Chinese brackets, optional fn-, and multiline definitions)
-    const mdDefRegex = /(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*([\s\S]*?)(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g;
+    const mdDefRegex = new RegExp(MD_FN_DEF_BLOCK_RE.source, MD_FN_DEF_BLOCK_RE.flags);
     while ((match = mdDefRegex.exec(rawResponse)) !== null) {
       const id = match[1].trim().replace(/^fn-/, '');
       const text = match[2].trim();
@@ -762,7 +947,6 @@ export class FootnotePool {
       }
     }
 
-    // Deduplicate extracted definitions by rawId: if multiple exist, preserve the latest definition
     const defsMap = new Map<string, string>();
     for (const def of rawDefs) {
       defsMap.set(def.rawId.toLowerCase(), def.text);
@@ -772,28 +956,18 @@ export class FootnotePool {
       text
     }));
 
-    // Extract [MAIN_CONTENT]...[/MAIN_CONTENT] if present
-    const mainMatch = rawResponse.match(/(?:\[|【)\s*MAIN_CONTENT\s*(?:\]|】)([\s\S]*?)(?:\[|【)\s*[\/／]\s*MAIN_CONTENT\s*(?:\]|】)/i);
+    const mainMatch = rawResponse.match(MAIN_CONTENT_BLOCK_RE);
     if (mainMatch) {
       extractedBody = mainMatch[1].trim();
     } else {
-      // Strip out [FOOTNOTES_TO_TRANSLATE] and [FOOTNOTES_REFERENCE_ONLY] sections if tags were partially kept
-      extractedBody = extractedBody
-        .replace(/(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi, '')
-        .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
-        .replace(/(?:\[|【)\s*FN_DEF[:：][^\]】]+?(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi, '')
-        .replace(/(?:\[|【)\s*FN_REF_CTX[:：][^\]】]+?(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_REF_CTX\s*(?:\]|】)|$)/gi, '')
-        .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '')
-        .trim();
+      extractedBody = stripFootnoteWireEnvelopes(extractedBody).trim();
     }
 
-    // Clean any residual footnote definitions from extractedBody
     extractedBody = extractedBody
-      .replace(/(?:\[|【)\s*FN_DEF[:：][^\]】]+?(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|(?=(?:\[|【)\s*FN_DEF[:：])|$)/gi, '')
-      .replace(/(?:^|\n)(?:\[|【|〔)\s*\^\s*(?:fn-)?([^\]】〕]+?)\s*(?:\]|】|〕)[:：][ \t]*[\s\S]*?(?=(?:\n(?:\[|【|〔)\s*\^\s*(?:fn-)?)|(?:\n\n(?!\s{2,}))|$)/g, '')
+      .replace(FN_DEF_BLOCK_RE, '')
+      .replace(MD_FN_DEF_BLOCK_RE, '')
       .trim();
 
-    // Strip any leaked inline/end-of-body definitions for known pending footnote IDs (e.g. `(8 -1) ...`)
     const pendingKnownIds = pendingFootnotes.flatMap((fn) => [
       (fn.namespaceId || fn.originalId).replace(/^fn-/, ''),
       fn.originalId.replace(/^fn-/, '')
@@ -801,10 +975,8 @@ export class FootnotePool {
     const strippedLeakRes = stripLeakedFootnoteDefinitions(extractedBody, pendingKnownIds);
     extractedBody = strippedLeakRes.cleanedText;
 
-    // 4-level matching and position sequence fallback for pending footnotes
     const usedDefs = new Set<ExtractedDef>();
 
-    // Level 1: Namespaced ID matching (e.g. "28-1" or exact cleanId)
     for (const fn of pendingFootnotes) {
       const cleanId = (fn.namespaceId || fn.originalId).replace(/^fn-/, '');
       const def = extractedDefs.find(
@@ -820,7 +992,6 @@ export class FootnotePool {
       }
     }
 
-    // Also adopt definitions salvaged by stripLeakedFootnoteDefinitions for unmatched notes
     for (const fn of pendingFootnotes) {
       const cleanId = (fn.namespaceId || fn.originalId).replace(/^fn-/, '');
       if (translatedFootnotes[cleanId]) continue;
@@ -831,7 +1002,6 @@ export class FootnotePool {
       }
     }
 
-    // Level 2: Natural number matching (e.g. natural number "1" for "28-1")
     for (const fn of pendingFootnotes) {
       const cleanId = (fn.namespaceId || fn.originalId).replace(/^fn-/, '');
       if (translatedFootnotes[cleanId]) continue;
@@ -850,14 +1020,12 @@ export class FootnotePool {
       }
     }
 
-    // Level 3: In-slice appearance position index fallback
     for (let i = 0; i < pendingFootnotes.length; i++) {
       const fn = pendingFootnotes[i];
       const cleanId = (fn.namespaceId || fn.originalId).replace(/^fn-/, '');
       if (translatedFootnotes[cleanId]) continue;
 
       let defToUse: ExtractedDef | undefined;
-      // Positional alignment: if definition at index i is unused, prefer it
       if (i < extractedDefs.length && !usedDefs.has(extractedDefs[i])) {
         defToUse = extractedDefs[i];
       } else {
@@ -873,7 +1041,6 @@ export class FootnotePool {
       }
     }
 
-    // Level 4: Strict explicit-marker fuzzyPattern in rawResponse (never bare line-start digits!)
     for (const fn of pendingFootnotes) {
       const cleanId = (fn.namespaceId || fn.originalId).replace(/^fn-/, '');
       if (translatedFootnotes[cleanId]) continue;
@@ -908,7 +1075,6 @@ export class FootnotePool {
       }
     }
 
-    // Pure URL / Code check & fallback to original plainText if untranslated
     for (const fn of pendingFootnotes) {
       const cleanId = (fn.namespaceId || fn.originalId).replace(/^fn-/, '');
       if (!translatedFootnotes[cleanId]) {
@@ -934,10 +1100,6 @@ export class FootnotePool {
     };
   }
 
-  /**
-   * Translates an oversized footnote by splitting its paragraphs into sub-chunks,
-   * calling `translateChunk(string) -> Promise<string>`, and reassembling into the pool.
-   */
   public async translateOversizedFootnote(
     node: FootnoteNode,
     translateChunk: (payload: string) => Promise<string>
@@ -988,10 +1150,6 @@ export class FootnotePool {
     return entry;
   }
 
-  /**
-   * Full chapter context-aware chunking + translation orchestration using the
-   * `translateChunk(string) -> Promise<string>` contract.
-   */
   public async translateChapterWithPool(
     chapterHtml: string,
     internalizedFootnotes: Record<string, FootnoteNode>,
@@ -1005,7 +1163,6 @@ export class FootnotePool {
     const blocks = this.parseChapterToBlocks(chapterHtml, internalizedFootnotes);
     const slottedSourceMarkdown = blocks.map((b) => b.slottedMarkdown).join('\n\n');
 
-    // Group blocks into chunks respecting token/character budget (including non-oversized pending footnotes)
     const rawChunkGroups: ChapterBlock[][] = [];
     let currentGroup: ChapterBlock[] = [];
     let currentGroupChars = 0;
@@ -1055,7 +1212,6 @@ export class FootnotePool {
         const fnNode = internalizedFootnotes[fnId];
         if (!fnNode) continue;
 
-        // Check global pool first (by chapter namespaceId OR canonical sourceKey)
         const cached = this.getTranslatedFootnote(fnId, fnNode.key);
         if (cached) {
           referenceOnlyFootnotes.push(cached);
@@ -1063,7 +1219,6 @@ export class FootnotePool {
           continue;
         }
 
-        // If oversized, shunt and translate independently first, then inject as reference-only context!
         if (this.isOversizedFootnote(fnNode)) {
           const shuntedEntry = await this.translateOversizedFootnote(
             fnNode,
@@ -1074,7 +1229,6 @@ export class FootnotePool {
           continue;
         }
 
-        // Otherwise, first appearance -> pending translation in this chunk
         pendingFootnotes.push(fnNode);
       }
 
@@ -1093,7 +1247,6 @@ export class FootnotePool {
 
       translatedChunkBodies.push(parsed.translatedBody);
 
-      // Commit newly translated footnotes to the global pool
       for (const fnNode of pendingFootnotes) {
         const id = (fnNode.namespaceId || fnNode.originalId).replace(/^fn-/, '');
         const trText = parsed.translatedFootnotes[id] || fnNode.plainText;

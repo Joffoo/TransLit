@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import worker from '../cloudflare/worker';
-import { AiService, consumeChatCompletionResponse } from '../services/geminiService';
+import {
+  AiService,
+  FetchLike,
+  consumeChatCompletionResponse,
+} from '../services/geminiService';
 import { AppConfig, TokenUsage } from '../types';
 
 function makeChunkedSseResponse(
@@ -38,7 +42,6 @@ async function main() {
     enableGlossary: false,
   };
 
-  // 1. Standard SSE + multibyte UTF-8 character split across chunks + reasoning_content + comments + split usage
   {
     const frame1 =
       ': OPENROUTER PROCESSING\n\n' +
@@ -79,7 +82,6 @@ async function main() {
     console.log('  [OK] SSE UTF-8 split across chunks, reasoning isolation, comments & split usage');
   }
 
-  // 2. Mislabeled Content-Type: text/plain SSE auto-detection
   {
     const payload =
       'data: {"choices":[{"delta":{"content":"Pong"}}]}\n\n' +
@@ -91,7 +93,6 @@ async function main() {
     console.log('  [OK] Mislabeled text/plain SSE stream auto-detected');
   }
 
-  // 3. Non-streaming application/json fallback (real Response & body-less mock object)
   {
     const jsonRes = new Response(
       JSON.stringify({
@@ -118,7 +119,6 @@ async function main() {
     console.log('  [OK] Non-streaming JSON Response & body-less mock fallback');
   }
 
-  // 4. Mid-stream SSE error frame throws API Stream Error (not silent empty/success)
   {
     const errPayload =
       'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n' +
@@ -131,7 +131,6 @@ async function main() {
     console.log('  [OK] Mid-stream SSE error frame rejected cleanly');
   }
 
-  // 5. Premature stream truncation without finish_reason or [DONE] throws
   {
     const truncatedPayload = 'data: {"choices":[{"delta":{"content":"半截译文"}}]}\n\n';
     const res = makeChunkedSseResponse([encoder.encode(truncatedPayload)]);
@@ -142,171 +141,160 @@ async function main() {
     console.log('  [OK] Premature SSE stream truncation rejected cleanly');
   }
 
-  const origFetch = globalThis.fetch;
-  const origWindow = (globalThis as any).window;
-
-  try {
-    // 6. Graceful stream_options 400 downgrade & caching on AiService instance
-    {
-      const seenBodies: any[] = [];
-      (globalThis as any).fetch = async (_url: string, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body || '{}'));
-        seenBodies.push(body);
-        if (body.stream_options) {
-          return new Response(
-            JSON.stringify({ error: { message: "Unknown parameter: 'stream_options'" } }),
-            { status: 400, headers: { 'content-type': 'application/json' } }
-          );
-        }
-        const sse =
-          'data: {"choices":[{"delta":{"content":"<translation>[B1] 降级成功</translation>"}}]}\n\n' +
-          'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
-          'data: [DONE]\n\n';
-        return makeChunkedSseResponse([encoder.encode(sse)]);
-      };
-
-      const svc = new AiService(baseConfig);
-      const res1 = await svc.translateContent('Hello world.', 'Chinese (Simplified)', 'Translate.');
-      assert.equal(res1.content, '降级成功');
-      assert.equal(seenBodies.length, 2, 'First call should downgrade after 400 on stream_options');
-      assert.equal(seenBodies[0].stream, true);
-      assert.deepEqual(seenBodies[0].stream_options, { include_usage: true });
-      assert.equal(seenBodies[1].stream, true);
-      assert.equal('stream_options' in seenBodies[1], false);
-
-      const res2 = await svc.translateContent('Second call.', 'Chinese (Simplified)', 'Translate.');
-      assert.equal(res2.content, '降级成功');
-      assert.equal(seenBodies.length, 3, 'Second call should omit stream_options immediately');
-      assert.equal(seenBodies[2].stream, true);
-      assert.equal('stream_options' in seenBodies[2], false);
-      console.log('  [OK] Graceful stream_options 400 downgrade & per-instance caching');
-    }
-
-    // 7. Graceful stream 400 downgrade to non-streaming & caching on AiService instance
-    {
-      const seenBodies: any[] = [];
-      (globalThis as any).fetch = async (_url: string, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body || '{}'));
-        seenBodies.push(body);
-        if (body.stream) {
-          return new Response(
-            JSON.stringify({ error: { message: 'Unsupported parameter: stream must be false' } }),
-            { status: 400, headers: { 'content-type': 'application/json' } }
-          );
-        }
+  {
+    const seenBodies: any[] = [];
+    const downgradeStreamOptionsFetch: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      seenBodies.push(body);
+      if (body.stream_options) {
         return new Response(
-          JSON.stringify({
-            choices: [{ message: { content: '<translation>[B1] 非流式回退</translation>' } }],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
+          JSON.stringify({ error: { message: "Unknown parameter: 'stream_options'" } }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
         );
+      }
+      const sse =
+        'data: {"choices":[{"delta":{"content":"<translation>[B1] 降级成功</translation>"}}]}\n\n' +
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' +
+        'data: [DONE]\n\n';
+      return makeChunkedSseResponse([encoder.encode(sse)]);
+    };
+
+    const svc = new AiService(baseConfig, undefined, undefined, {
+      fetchImpl: downgradeStreamOptionsFetch,
+      canUseProxy: false,
+    });
+    const res1 = await svc.translateContent('Hello world.', 'Chinese (Simplified)', 'Translate.');
+    assert.equal(res1.content, '降级成功');
+    assert.equal(seenBodies.length, 2, 'First call should downgrade after 400 on stream_options');
+    assert.equal(seenBodies[0].stream, true);
+    assert.deepEqual(seenBodies[0].stream_options, { include_usage: true });
+    assert.equal(seenBodies[1].stream, true);
+    assert.equal('stream_options' in seenBodies[1], false);
+
+    const res2 = await svc.translateContent('Second call.', 'Chinese (Simplified)', 'Translate.');
+    assert.equal(res2.content, '降级成功');
+    assert.equal(seenBodies.length, 3, 'Second call should omit stream_options immediately');
+    assert.equal(seenBodies[2].stream, true);
+    assert.equal('stream_options' in seenBodies[2], false);
+    console.log('  [OK] Graceful stream_options 400 downgrade & per-instance caching');
+  }
+
+  {
+    const seenBodies: any[] = [];
+    const downgradeStreamFetch: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init?.body || '{}'));
+      seenBodies.push(body);
+      if (body.stream) {
+        return new Response(
+          JSON.stringify({ error: { message: 'Unsupported parameter: stream must be false' } }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '<translation>[B1] 非流式回退</translation>' } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+
+    const svc = new AiService(baseConfig, undefined, undefined, {
+      fetchImpl: downgradeStreamFetch,
+      canUseProxy: false,
+    });
+    const res1 = await svc.translateContent('Hello.', 'Chinese (Simplified)', 'Translate.');
+    assert.equal(res1.content, '非流式回退');
+    assert.equal(seenBodies.length, 2);
+    assert.equal(seenBodies[0].stream, true);
+    assert.equal('stream' in seenBodies[1], false);
+
+    const res2 = await svc.translateContent('World.', 'Chinese (Simplified)', 'Translate.');
+    assert.equal(res2.content, '非流式回退');
+    assert.equal(seenBodies.length, 3);
+    assert.equal('stream' in seenBodies[2], false);
+    console.log('  [OK] Graceful stream 400 downgrade & per-instance caching');
+  }
+
+  {
+    const capturedBodies: any[] = [];
+    const sseServer = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      capturedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}'));
+
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      res.write(': keepalive\n\n');
+      await new Promise((r) => setTimeout(r, 15));
+      res.write(
+        'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}\n\n'
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      res.write(
+        'data: {"choices":[{"delta":{"content":"<translation>[B1] 流式代理译文"}}]}\n\n'
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      res.write(
+        'data: {"choices":[{"delta":{"content":"完成</translation>"},"finish_reason":"stop"}]}\n\n'
+      );
+      res.write(
+        'data: {"choices":[],"usage":{"prompt_tokens":200,"prompt_tokens_details":{"cached_tokens":150},"completion_tokens":40,"completion_tokens_details":{"reasoning_tokens":25},"total_tokens":240}}\n\n'
+      );
+      res.end('data: [DONE]\n\n');
+    });
+
+    await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', resolve));
+    const addr = sseServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    const serverOrigin = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      let proxyCacheControl: string | null = null;
+      const workerProxyFetch: FetchLike = async (input, init) => {
+        if (typeof input === 'string' && input.startsWith('/__api_proxy')) {
+          const proxyRes = await worker.fetch(
+            new Request(`https://translit.joffoo.workers.dev${input}`, {
+              ...init,
+              headers: {
+                ...(init?.headers as Record<string, string>),
+                Origin: 'https://translit.joffoo.workers.dev',
+              },
+            })
+          );
+          proxyCacheControl = proxyRes.headers.get('cache-control');
+          return proxyRes;
+        }
+        return fetch(input, init);
       };
 
-      const svc = new AiService(baseConfig);
-      const res1 = await svc.translateContent('Hello.', 'Chinese (Simplified)', 'Translate.');
-      assert.equal(res1.content, '非流式回退');
-      assert.equal(seenBodies.length, 2);
-      assert.equal(seenBodies[0].stream, true);
-      assert.equal('stream' in seenBodies[1], false);
+      const usages: TokenUsage[] = [];
+      const svc = new AiService(
+        { ...baseConfig, baseUrl: `${serverOrigin}/v1` },
+        (u) => usages.push(u),
+        undefined,
+        { fetchImpl: workerProxyFetch, canUseProxy: true }
+      );
+      const translated = await svc.translateContent(
+        'Original paragraph.',
+        'Chinese (Simplified)',
+        'Translate accurately.'
+      );
 
-      const res2 = await svc.translateContent('World.', 'Chinese (Simplified)', 'Translate.');
-      assert.equal(res2.content, '非流式回退');
-      assert.equal(seenBodies.length, 3);
-      assert.equal('stream' in seenBodies[2], false);
-      console.log('  [OK] Graceful stream 400 downgrade & per-instance caching');
-    }
-
-    // 8. End-to-end local HTTP SSE server -> Cloudflare Worker /__api_proxy -> AiService
-    {
-      const capturedBodies: any[] = [];
-      const sseServer = http.createServer(async (req, res) => {
-        const chunks: Buffer[] = [];
-        for await (const c of req) chunks.push(c as Buffer);
-        capturedBodies.push(JSON.parse(Buffer.concat(chunks).toString('utf-8') || '{}'));
-
-        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
-        res.write(': keepalive\n\n');
-        await new Promise((r) => setTimeout(r, 15));
-        res.write(
-          'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}\n\n'
-        );
-        await new Promise((r) => setTimeout(r, 15));
-        res.write(
-          'data: {"choices":[{"delta":{"content":"<translation>[B1] 流式代理译文"}}]}\n\n'
-        );
-        await new Promise((r) => setTimeout(r, 15));
-        res.write(
-          'data: {"choices":[{"delta":{"content":"完成</translation>"},"finish_reason":"stop"}]}\n\n'
-        );
-        res.write(
-          'data: {"choices":[],"usage":{"prompt_tokens":200,"prompt_tokens_details":{"cached_tokens":150},"completion_tokens":40,"completion_tokens_details":{"reasoning_tokens":25},"total_tokens":240}}\n\n'
-        );
-        res.end('data: [DONE]\n\n');
+      assert.equal(translated.content, '流式代理译文完成');
+      assert.equal(proxyCacheControl, 'no-cache, no-transform');
+      assert.equal(capturedBodies.length, 1);
+      assert.equal(capturedBodies[0].stream, true);
+      assert.deepEqual(capturedBodies[0].stream_options, { include_usage: true });
+      assert.equal(usages.length, 1);
+      assert.deepEqual(usages[0], {
+        promptTokens: 200,
+        cachedTokens: 150,
+        completionTokens: 40,
+        reasoningTokens: 25,
+        totalTokens: 240,
       });
-
-      await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', resolve));
-      const addr = sseServer.address();
-      assert.ok(addr && typeof addr === 'object');
-      const serverOrigin = `http://127.0.0.1:${addr.port}`;
-
-      try {
-        (globalThis as any).window = {
-          location: { protocol: 'https:', origin: 'https://translit.joffoo.workers.dev' },
-        };
-
-        let proxyCacheControl: string | null = null;
-        globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-          if (typeof input === 'string' && input.startsWith('/__api_proxy')) {
-            const proxyRes = await worker.fetch(
-              new Request(`https://translit.joffoo.workers.dev${input}`, {
-                ...init,
-                headers: {
-                  ...(init?.headers as Record<string, string>),
-                  Origin: 'https://translit.joffoo.workers.dev',
-                },
-              })
-            );
-            proxyCacheControl = proxyRes.headers.get('cache-control');
-            return proxyRes;
-          }
-          return origFetch(input, init);
-        };
-
-        const usages: TokenUsage[] = [];
-        const svc = new AiService(
-          { ...baseConfig, baseUrl: `${serverOrigin}/v1` },
-          (u) => usages.push(u)
-        );
-        const translated = await svc.translateContent(
-          'Original paragraph.',
-          'Chinese (Simplified)',
-          'Translate accurately.'
-        );
-
-        assert.equal(translated.content, '流式代理译文完成');
-        assert.equal(proxyCacheControl, 'no-cache, no-transform');
-        assert.equal(capturedBodies.length, 1);
-        assert.equal(capturedBodies[0].stream, true);
-        assert.deepEqual(capturedBodies[0].stream_options, { include_usage: true });
-        assert.equal(usages.length, 1);
-        assert.deepEqual(usages[0], {
-          promptTokens: 200,
-          cachedTokens: 150,
-          completionTokens: 40,
-          reasoningTokens: 25,
-          totalTokens: 240,
-        });
-        console.log('  [OK] End-to-end HTTP SSE -> Cloudflare Worker -> AiService verified');
-      } finally {
-        await new Promise<void>((resolve) => sseServer.close(() => resolve()));
-      }
-    }
-  } finally {
-    globalThis.fetch = origFetch;
-    if (origWindow === undefined) {
-      delete (globalThis as any).window;
-    } else {
-      (globalThis as any).window = origWindow;
+      console.log('  [OK] End-to-end HTTP SSE -> Cloudflare Worker -> AiService verified');
+    } finally {
+      await new Promise<void>((resolve) => sseServer.close(() => resolve()));
     }
   }
 

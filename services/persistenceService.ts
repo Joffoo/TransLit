@@ -20,7 +20,59 @@ const STORES = {
   ORIGINAL_ZIP: 'original_zip'
 };
 
-export class PersistenceService {
+export interface SessionStore {
+  init(): Promise<void>;
+  saveSession(state: SessionState): Promise<void>;
+  loadSession(): Promise<SessionState | null>;
+  clearSession(): Promise<void>;
+  saveChapters(chapters: Chapter[]): Promise<void>;
+  updateChapter(chapter: Chapter): Promise<void>;
+  loadChapters(): Promise<Chapter[]>;
+  saveImages(images: Record<string, Blob>): Promise<void>;
+  loadImages(): Promise<Record<string, Blob>>;
+  getImage(path: string): Promise<Blob | null>;
+  saveLog(log: ProcessingLog): Promise<void>;
+  loadLogs(): Promise<ProcessingLog[]>;
+  saveGlossaryTerms(terms: GlossaryEntry[] | Record<string, string>): Promise<number>;
+  loadGlossaryEntriesWithMeta(): Promise<{
+    entries: GlossaryEntry[];
+    isLegacyUnordered: boolean;
+  }>;
+  loadGlossaryEntries(): Promise<GlossaryEntry[]>;
+  loadGlossary(): Promise<Record<string, string>>;
+  replaceGlossary(terms: GlossaryEntry[] | Record<string, string>): Promise<void>;
+  saveOriginalZip(data: ArrayBuffer): Promise<void>;
+  loadOriginalZip(): Promise<ArrayBuffer | null>;
+}
+
+function normalizeGlossaryInput(
+  terms: GlossaryEntry[] | Record<string, string>
+): GlossaryEntry[] {
+  const raw: GlossaryEntry[] = Array.isArray(terms)
+    ? terms
+    : Object.entries(terms).map(([key, value]) => ({ key, value }));
+  const deduped: GlossaryEntry[] = [];
+  const indexByExactKey = new Map<string, number>();
+  for (const item of raw) {
+    if (!item || typeof item.key !== 'string') continue;
+    const trimmedKey = item.key.trim();
+    if (!trimmedKey) continue;
+    const tier = item.tier === 'core' || item.tier === 'chunk' ? item.tier : undefined;
+    const normalizedItem: GlossaryEntry = tier
+      ? { key: trimmedKey, value: item.value, tier }
+      : { key: trimmedKey, value: item.value };
+    const existingIdx = indexByExactKey.get(trimmedKey);
+    if (existingIdx !== undefined) {
+      deduped[existingIdx] = normalizedItem;
+    } else {
+      indexByExactKey.set(trimmedKey, deduped.length);
+      deduped.push(normalizedItem);
+    }
+  }
+  return deduped;
+}
+
+export class PersistenceService implements SessionStore {
   private db: IDBDatabase | null = null;
   private initPromise: Promise<void> | null = null;
   private glossaryCache: {
@@ -236,36 +288,9 @@ export class PersistenceService {
     });
   }
 
-  private normalizeGlossaryInput(
-    terms: GlossaryEntry[] | Record<string, string>
-  ): GlossaryEntry[] {
-    const raw: GlossaryEntry[] = Array.isArray(terms)
-      ? terms
-      : Object.entries(terms).map(([key, value]) => ({ key, value }));
-    const deduped: GlossaryEntry[] = [];
-    const indexByExactKey = new Map<string, number>();
-    for (const item of raw) {
-      if (!item || typeof item.key !== 'string') continue;
-      const trimmedKey = item.key.trim();
-      if (!trimmedKey) continue;
-      const tier = item.tier === 'core' || item.tier === 'chunk' ? item.tier : undefined;
-      const normalizedItem: GlossaryEntry = tier
-        ? { key: trimmedKey, value: item.value, tier }
-        : { key: trimmedKey, value: item.value };
-      const existingIdx = indexByExactKey.get(trimmedKey);
-      if (existingIdx !== undefined) {
-        deduped[existingIdx] = normalizedItem;
-      } else {
-        indexByExactKey.set(trimmedKey, deduped.length);
-        deduped.push(normalizedItem);
-      }
-    }
-    return deduped;
-  }
-
   async saveGlossaryTerms(terms: GlossaryEntry[] | Record<string, string>): Promise<number> {
     return new Promise((resolve, reject) => {
-        const entries = orderGlossaryEntriesCoreFirst(this.normalizeGlossaryInput(terms));
+        const entries = orderGlossaryEntriesCoreFirst(normalizeGlossaryInput(terms));
         if (entries.length === 0) return resolve(0);
 
         const transaction = this.getTransaction(STORES.GLOSSARY, 'readwrite');
@@ -439,7 +464,7 @@ export class PersistenceService {
 
   async replaceGlossary(terms: GlossaryEntry[] | Record<string, string>): Promise<void> {
     return new Promise((resolve, reject) => {
-        const entries = orderGlossaryEntriesCoreFirst(this.normalizeGlossaryInput(terms));
+        const entries = orderGlossaryEntriesCoreFirst(normalizeGlossaryInput(terms));
         const transaction = this.getTransaction(STORES.GLOSSARY, 'readwrite');
         const store = transaction.objectStore(STORES.GLOSSARY);
 
@@ -478,5 +503,146 @@ export class PersistenceService {
       request.onsuccess = () => resolve(request.result || null);
       request.onerror = () => reject(request.error);
     });
+  }
+}
+
+export const IndexedDbSessionStore = PersistenceService;
+export type IndexedDbSessionStore = PersistenceService;
+
+export class InMemorySessionStore implements SessionStore {
+  private session: SessionState | null = null;
+  private chapters = new Map<string, Chapter>();
+  private images = new Map<string, Blob>();
+  private logs = new Map<number, ProcessingLog>();
+  private glossaryEntries: GlossaryEntry[] = [];
+  private glossaryLowerSet = new Set<string>();
+  private originalZip: ArrayBuffer | null = null;
+
+  async init(): Promise<void> {}
+
+  async saveSession(state: SessionState): Promise<void> {
+    this.session = {
+      ...state,
+      config: { ...state.config },
+      cssFiles: state.cssFiles ? [...state.cssFiles] : undefined,
+      cssContents: state.cssContents ? [...state.cssContents] : undefined,
+      bookStyleRoles: state.bookStyleRoles ? { ...state.bookStyleRoles } : undefined,
+      tokenStats: state.tokenStats ? { ...state.tokenStats } : undefined
+    };
+  }
+
+  async loadSession(): Promise<SessionState | null> {
+    if (!this.session) return null;
+    return {
+      ...this.session,
+      config: { ...this.session.config },
+      cssFiles: this.session.cssFiles ? [...this.session.cssFiles] : undefined,
+      cssContents: this.session.cssContents ? [...this.session.cssContents] : undefined,
+      bookStyleRoles: this.session.bookStyleRoles ? { ...this.session.bookStyleRoles } : undefined,
+      tokenStats: this.session.tokenStats ? { ...this.session.tokenStats } : undefined
+    };
+  }
+
+  async clearSession(): Promise<void> {
+    this.session = null;
+    this.chapters.clear();
+    this.images.clear();
+    this.logs.clear();
+    this.glossaryEntries = [];
+    this.glossaryLowerSet.clear();
+    this.originalZip = null;
+  }
+
+  async saveChapters(chapters: Chapter[]): Promise<void> {
+    this.chapters.clear();
+    for (const ch of chapters) {
+      this.chapters.set(ch.id, { ...ch });
+    }
+  }
+
+  async updateChapter(chapter: Chapter): Promise<void> {
+    this.chapters.set(chapter.id, { ...chapter });
+  }
+
+  async loadChapters(): Promise<Chapter[]> {
+    return Array.from(this.chapters.values()).map((ch) => ({ ...ch }));
+  }
+
+  async saveImages(images: Record<string, Blob>): Promise<void> {
+    this.images.clear();
+    for (const [path, blob] of Object.entries(images)) {
+      this.images.set(path, blob);
+    }
+  }
+
+  async loadImages(): Promise<Record<string, Blob>> {
+    const out: Record<string, Blob> = {};
+    for (const [path, blob] of this.images.entries()) {
+      out[path] = blob;
+    }
+    return out;
+  }
+
+  async getImage(path: string): Promise<Blob | null> {
+    return this.images.get(path) || null;
+  }
+
+  async saveLog(log: ProcessingLog): Promise<void> {
+    this.logs.set(log.timestamp, { ...log });
+  }
+
+  async loadLogs(): Promise<ProcessingLog[]> {
+    return Array.from(this.logs.values())
+      .map((l) => ({ ...l }))
+      .sort((a, b) => a.timestamp - b.timestamp);
+  }
+
+  async saveGlossaryTerms(terms: GlossaryEntry[] | Record<string, string>): Promise<number> {
+    const entries = orderGlossaryEntriesCoreFirst(normalizeGlossaryInput(terms));
+    if (entries.length === 0) return 0;
+    let addedCount = 0;
+    for (const { key, value, tier } of entries) {
+      const lower = normalizeGlossaryKey(key);
+      if (!lower || this.glossaryLowerSet.has(lower)) continue;
+      this.glossaryLowerSet.add(lower);
+      this.glossaryEntries.push(tier ? { key, value, tier } : { key, value });
+      addedCount++;
+    }
+    if (addedCount > 0) {
+      this.glossaryEntries = orderGlossaryEntriesCoreFirst(this.glossaryEntries);
+    }
+    return addedCount;
+  }
+
+  async loadGlossaryEntriesWithMeta(): Promise<{
+    entries: GlossaryEntry[];
+    isLegacyUnordered: boolean;
+  }> {
+    return {
+      entries: this.glossaryEntries.map((e) => ({ ...e })),
+      isLegacyUnordered: false
+    };
+  }
+
+  async loadGlossaryEntries(): Promise<GlossaryEntry[]> {
+    return this.glossaryEntries.map((e) => ({ ...e }));
+  }
+
+  async loadGlossary(): Promise<Record<string, string>> {
+    return glossaryEntriesToRecord(this.glossaryEntries);
+  }
+
+  async replaceGlossary(terms: GlossaryEntry[] | Record<string, string>): Promise<void> {
+    const entries = orderGlossaryEntriesCoreFirst(normalizeGlossaryInput(terms));
+    this.glossaryEntries = entries.map((e) => ({ ...e }));
+    this.glossaryLowerSet = new Set(entries.map((e) => normalizeGlossaryKey(e.key)));
+  }
+
+  async saveOriginalZip(data: ArrayBuffer): Promise<void> {
+    this.originalZip = data;
+  }
+
+  async loadOriginalZip(): Promise<ArrayBuffer | null> {
+    return this.originalZip;
   }
 }

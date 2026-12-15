@@ -11,6 +11,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import FileUpload from './components/FileUpload';
 import SettingsPanel from './components/SettingsPanel';
+import { QualityAuditPanel } from './components/QualityAuditPanel';
 import {
   EpubFinishedPreview,
   MarkdownImage,
@@ -29,34 +30,36 @@ import {
   restoreHeadingPrefixesFromSource
 } from './services/domMutationEngine';
 import { AiService, splitTextIntoChunks } from './services/geminiService';
+import {
+  auditBookTranslationQuality,
+  QualityAuditIssue,
+  stripLeakedProtocolTags
+} from './services/translationQualityAudit';
 import { PersistenceService } from './services/persistenceService';
 import { loadApiProfileStore, getActiveProfile, hasValidApiProfileStore } from './services/apiProfileService';
 import { LanguageDetectionSource } from './services/languageDetectionService';
-import { FootnotePool } from './services/footnotePool';
 import { PageClassifier } from './services/pageClassifier';
 import { StyleClassifier } from './services/styleClassifier';
-import { AppStatus, AppConfig, Chapter, ProcessingLog, BilingualMode, BookStyleRoleMap, SessionState, TokenUsage, TokenUsageStats } from './types';
-import { RECOMMENDED_TRANSLATION_PROMPT, TWO_STEP_BASE_PROMPT } from './prompts';
-import { extractFootnoteSlots } from './services/footnotePool';
+import {
+  BookTranslationSession,
+  EMPTY_TOKEN_STATS,
+  EXPORT_VARIANTS,
+  buildCleanedGlossaryEntries,
+  detectChapterFallbacks,
+  resolvePendingTermKeyRename,
+  resolveTranslationChunkLength
+} from './services/bookTranslationSession';
+import { AppStatus, AppConfig, Chapter, ProcessingLog, BilingualMode, BookStyleRoleMap, SessionState, TokenUsageStats } from './types';
 import {
   GlossaryEntry,
-  PosteriorChunkInput,
   parseGlossaryEntries,
   glossaryEntriesToOutputStr,
-  glossaryEntriesToRecord,
-  mergeGlossaryEntries,
-  reconcileOptimizedGlossary,
-  recoverGlossaryOrderFromChapters,
   parseGlossaryValue,
-  safeReplaceKeyword,
-  detectGlossaryChanges,
-  filterSafeCascadeChanges,
   mergeChunkGlossaries,
   normalizeGlossaryKey,
   isGlossaryEntryCore,
   orderGlossaryEntriesCoreFirst,
-  hydrateGlossaryTiers,
-  TermChange
+  hydrateGlossaryTiers
 } from './utils/glossaryUtils';
 import {
   isFootnoteSourceChapter,
@@ -65,29 +68,10 @@ import {
   isChapterNonTranslatable
 } from './utils/chapterUtils';
 
-const EMPTY_TOKEN_STATS: TokenUsageStats = {
-  promptTokens: 0,
-  cachedTokens: 0,
-  completionTokens: 0,
-  reasoningTokens: 0,
-  totalTokens: 0,
-  requestCount: 0,
-};
-
 const formatTokenCount = (n: number): string => {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
-};
-
-const formatUsageTag = (usage?: TokenUsage): string => {
-  if (!usage) return '';
-  const inPart = usage.cachedTokens > 0
-    ? `in ${usage.promptTokens.toLocaleString()} (cache ${usage.cachedTokens.toLocaleString()})`
-    : `in ${usage.promptTokens.toLocaleString()}`;
-  const outPart = `out ${usage.completionTokens.toLocaleString()}`;
-  const thinkPart = usage.reasoningTokens > 0 ? ` | think ${usage.reasoningTokens.toLocaleString()}` : '';
-  return ` [${inPart} | ${outPart}${thinkPart}]`;
 };
 
 const DEFAULT_CONFIG: AppConfig = {
@@ -117,12 +101,13 @@ const App: React.FC = () => {
   const pendingExportRef = useRef<{ kind: 'all' } | { kind: 'single'; mode: BilingualMode; wereadMode: boolean } | null>(null);
   const [restoredSession, setRestoredSession] = useState<boolean>(false);
   const [showConfirmReset, setShowConfirmReset] = useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<'preview' | 'chapters' | 'glossary'>('preview');
+  const [viewMode, setViewMode] = useState<'preview' | 'chapters' | 'glossary' | 'audit'>('preview');
+  const [ignoredAuditTerms, setIgnoredAuditTerms] = useState<string[]>([]);
+  const [ignoredAuditIssueIds, setIgnoredAuditIssueIds] = useState<string[]>([]);
   const [selectedChapterIndex, setSelectedChapterIndex] = useState<number>(0);
   const [previewDisplayMode, setPreviewDisplayMode] = useState<'translation' | 'bilingual' | 'source'>('translation');
   const [isLogDrawerOpen, setIsLogDrawerOpen] = useState<boolean>(false);
   const [tokenStats, setTokenStats] = useState<TokenUsageStats>(EMPTY_TOKEN_STATS);
-  const tokenStatsRef = useRef<TokenUsageStats>(EMPTY_TOKEN_STATS);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [liveGlossary, setLiveGlossary] = useState<string>('');
   const [glossaryEntries, setGlossaryEntries] = useState<GlossaryEntry[]>([]);
@@ -130,11 +115,12 @@ const App: React.FC = () => {
   const [editingTermKey, setEditingTermKey] = useState<{ origKey: string; draft: string } | null>(null);
   const [isBulkEdit, setIsBulkEdit] = useState(false);
   const [previewChapter, setPreviewChapter] = useState<Chapter | null>(null);
-  const [chapters, setChapters] = useState<Chapter[]>([]); // Added state for chapters to trigger re-renders
+  const [chapters, setChapters] = useState<Chapter[]>([]);
   const [bookCssTexts, setBookCssTexts] = useState<string[]>([]);
   const [bookStyleRoles, setBookStyleRoles] = useState<BookStyleRoleMap>({});
   const [isCleaningGlossary, setIsCleaningGlossary] = useState(false);
   const [isMissingZip, setIsMissingZip] = useState(false);
+  const [activeChapterIndex, setActiveChapterIndex] = useState<number>(-1);
   const [exportNotification, setExportNotification] = useState<{
     type: 'success' | 'error' | 'process';
     message: string;
@@ -142,110 +128,17 @@ const App: React.FC = () => {
     fileName?: string;
   } | null>(null);
   const missingZipInputRef = useRef<HTMLInputElement>(null);
-  const isCleaningGlossaryRef = useRef(false);
-  const pendingGlossaryQueueRef = useRef<GlossaryEntry[][]>([]);
   const lastDownloadUrlRef = useRef<string | null>(null);
-  const progressRef = useRef<number>(0);
   const liveGlossaryRef = useRef<string>('');
-  const lastLogTimestampRef = useRef<number>(0);
   const lastSavedConfigJsonRef = useRef<string>(JSON.stringify(DEFAULT_CONFIG));
-  
+
   const epubService = useRef(new EpubService());
   const persistenceService = useRef(new PersistenceService());
-  const footnotePoolRef = useRef(new FootnotePool());
   const pageClassifierRef = useRef(new PageClassifier());
   const styleClassifierRef = useRef(new StyleClassifier());
-  const bookStyleRolesRef = useRef<BookStyleRoleMap>({});
-  const bookStyleRolesAiDoneRef = useRef<boolean>(false);
   const isClassifyingStylesRef = useRef<boolean>(false);
   const logsEndRef = useRef<HTMLDivElement>(null);
-  const isPauseRequested = useRef(false);
-  const isProcessingRef = useRef(false);
-  const abortControllerRef = useRef<AbortController | null>(null);
-
-  const updateBookStyleRoles = (roles: BookStyleRoleMap) => {
-    bookStyleRolesRef.current = roles;
-    setBookStyleRoles(roles);
-  };
-  
-  const chaptersRef = useRef<Chapter[]>([]);
-  const coverPathRef = useRef<string | undefined>(undefined);
-  const opfPathRef = useRef<string | undefined>(undefined);
-  const opfDirRef = useRef<string | undefined>(undefined);
-  const cssFilesRef = useRef<string[] | undefined>(undefined);
-  const cssContentsRef = useRef<string[]>([]);
-  const cssProfilesCacheRef = useRef<{ key: string; profiles: ReturnType<typeof parseEpubCssProfiles> }>({
-    key: '',
-    profiles: new Map()
-  });
-  const activeChapterIndexRef = useRef<number>(-1);
-
-  const getCachedCssProfiles = (cssTexts: string[] = cssContentsRef.current) => {
-    if (!cssTexts || cssTexts.length === 0) return undefined;
-    const key = cssTexts.join('\u0001');
-    if (cssProfilesCacheRef.current.key !== key) {
-      cssProfilesCacheRef.current = {
-        key,
-        profiles: parseEpubCssProfiles(cssTexts)
-      };
-    }
-    return cssProfilesCacheRef.current.profiles;
-  };
-  const activeChunkIndexRef = useRef<number>(0);
-  const savedGlossaryEntriesRef = useRef<GlossaryEntry[]>([]);
-  const driftFixesRef = useRef<Array<{ chapterTitle: string; key: string; oldVal: string; newVal: string; count: number }>>([]);
-
-  const updateProgress = (val: number) => {
-    progressRef.current = val;
-    setProgress(val);
-  };
-
-  const updateLiveGlossary = (val: string) => {
-    liveGlossaryRef.current = val;
-    setLiveGlossary(val);
-  };
-
-  const resolvePendingTermKeyRename = (
-    entries: GlossaryEntry[],
-    pending: { origKey: string; draft: string } | null
-  ): { entries: GlossaryEntry[]; conflictKey?: string } => {
-    if (!pending) return { entries };
-    const trimmedNew = pending.draft.trim();
-    if (!trimmedNew || trimmedNew === pending.origKey) return { entries };
-    const normNew = normalizeGlossaryKey(trimmedNew);
-    const conflict = entries.some(
-      e => e.key !== pending.origKey && (e.key === trimmedNew || normalizeGlossaryKey(e.key) === normNew)
-    );
-    if (conflict) {
-      return { entries, conflictKey: trimmedNew };
-    }
-    return {
-      entries: entries.map(e =>
-        e.key === pending.origKey ? { ...e, key: trimmedNew } : e
-      )
-    };
-  };
-
-  const buildCleanedGlossaryEntries = (entries: GlossaryEntry[]): GlossaryEntry[] => {
-    const cleaned: GlossaryEntry[] = [];
-    const indexByExactKey = new Map<string, number>();
-    for (const entry of entries) {
-      const trimmedK = entry.key.trim();
-      const trimmedV = entry.value.trim();
-      if (!trimmedK || (!trimmedV && trimmedK.startsWith('新词条_'))) continue;
-      const existingIdx = indexByExactKey.get(trimmedK);
-      const nextEntry: GlossaryEntry = entry.tier
-        ? { key: trimmedK, value: trimmedV, tier: entry.tier }
-        : { key: trimmedK, value: trimmedV };
-      if (existingIdx !== undefined) {
-        cleaned[existingIdx] = nextEntry;
-      } else {
-        indexByExactKey.set(trimmedK, cleaned.length);
-        cleaned.push(nextEntry);
-      }
-    }
-    return orderGlossaryEntriesCoreFirst(cleaned);
-  };
+  const sessionRef = useRef<BookTranslationSession | null>(null);
 
   const revokeDownloadUrl = () => {
     if (lastDownloadUrlRef.current) {
@@ -255,9 +148,78 @@ const App: React.FC = () => {
     setDownloadUrl(null);
   };
 
+  const getSession = (): BookTranslationSession => {
+    if (!sessionRef.current) {
+      sessionRef.current = new BookTranslationSession({
+        store: persistenceService.current,
+        config: DEFAULT_CONFIG,
+        epubService: epubService.current,
+        onEvent: (event) => {
+          switch (event.type) {
+            case 'status':
+              setStatus(event.status);
+              break;
+            case 'progress':
+              setProgress(event.progress);
+              break;
+            case 'chapters':
+              setChapters(event.chapters);
+              break;
+            case 'glossary':
+              setGlossaryEntries(event.entries);
+              liveGlossaryRef.current = event.liveText;
+              setLiveGlossary(event.liveText);
+              break;
+            case 'glossaryCleaning':
+              setIsCleaningGlossary(event.isCleaning);
+              break;
+            case 'tokenStats':
+              setTokenStats(event.tokenStats);
+              break;
+            case 'activeChapter':
+              setActiveChapterIndex(event.chapterIndex);
+              break;
+            case 'chapterSelected':
+              setSelectedChapterIndex(event.chapterIndex);
+              break;
+            case 'log':
+              setLogs((prev) => [...prev, event.log]);
+              break;
+            case 'downloadInvalidated':
+              revokeDownloadUrl();
+              break;
+          }
+        }
+      });
+    }
+    return sessionRef.current;
+  };
+
+  const updateBookStyleRoles = (roles: BookStyleRoleMap) => {
+    getSession().setBookMetadata({ bookStyleRoles: roles });
+    setBookStyleRoles(roles);
+  };
+
+  const updateProgress = (val: number) => {
+    getSession().setProgress(val);
+  };
+
+  const updateLiveGlossary = (val: string) => {
+    liveGlossaryRef.current = val;
+    setLiveGlossary(val);
+  };
+
+  const addLog = (message: string, type: ProcessingLog['type'] = 'info') => {
+    getSession().emitLog(message, type);
+  };
+
+  useEffect(() => {
+    getSession().setConfig(config);
+  }, [config]);
+
   useEffect(() => {
     return () => {
-      abortControllerRef.current?.abort();
+      sessionRef.current?.requestPause();
       if (lastDownloadUrlRef.current) {
         URL.revokeObjectURL(lastDownloadUrlRef.current);
         lastDownloadUrlRef.current = null;
@@ -269,6 +231,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     const init = async () => {
+      const bookSession = getSession();
       try {
         await persistenceService.current.init();
 
@@ -292,140 +255,133 @@ const App: React.FC = () => {
             : {};
 
         const session = await persistenceService.current.loadSession();
-        
+
         if (session && session.fileName) {
-            const savedChapters = await persistenceService.current.loadChapters();
-            const savedLogs = await persistenceService.current.loadLogs();
-            
-            
-            if (savedChapters.length > 0) {
-                let anyRefreshed = false;
-                const restoredCssProfiles =
-                  session.cssContents && session.cssContents.length > 0
-                    ? parseEpubCssProfiles(session.cssContents)
-                    : undefined;
-                for (const ch of savedChapters) {
-                    if (
-                      epubService.current.refreshChapterPayloadIfNeeded(
-                        ch,
-                        restoredCssProfiles,
-                        session.bookStyleRoles
-                      )
-                    ) {
-                        anyRefreshed = true;
-                        persistenceService.current.updateChapter(ch).catch(() => {});
-                    }
-                }
-                if (anyRefreshed) {
-                    addLog("已自动净化历史缓存中残留的 Markdown 格式标记与图片标签。", "info");
-                }
+          const savedChapters = await persistenceService.current.loadChapters();
+          const savedLogs = await persistenceService.current.loadLogs();
 
-                chaptersRef.current = savedChapters.sort((a, b) => a.index - b.index);
-                setChapters(chaptersRef.current); // Sync state
-                 coverPathRef.current = session.coverPath;
-                 opfPathRef.current = session.opfPath;
-                 opfDirRef.current = session.opfDir;
-                 cssFilesRef.current = session.cssFiles;
-                 if (session.cssContents && session.cssContents.length > 0) {
-                   cssContentsRef.current = session.cssContents;
-                   setBookCssTexts(session.cssContents);
-                 } else {
-                   persistenceService.current.loadOriginalZip().then(async (zipBuf) => {
-                     if (!zipBuf) return;
-                     try {
-                       const zip = await new JSZip().loadAsync(zipBuf);
-                       const cssPaths =
-                         session.cssFiles && session.cssFiles.length > 0
-                           ? session.cssFiles
-                           : Object.keys(zip.files).filter((p) => /\.css$/i.test(p));
-                       const loadedCss: string[] = [];
-                       for (const p of cssPaths) {
-                         const f = zip.file(p);
-                         if (f) loadedCss.push(await f.async('string'));
-                       }
-                       if (loadedCss.length > 0) {
-                         cssContentsRef.current = loadedCss;
-                         setBookCssTexts(loadedCss);
-                         if (Object.keys(bookStyleRolesRef.current).length === 0) {
-                           runBookStyleClassification(
-                             chaptersRef.current,
-                             loadedCss,
-                             { ...session.config, ...localApiConfig },
-                             { allowAi: false, sessionSnapshot: session }
-                           ).catch(() => {});
-                         }
-                       }
-                     } catch {
-                     }
-                   }).catch(() => {});
-                 }
-                 
-                 footnotePoolRef.current = new FootnotePool();
-                 footnotePoolRef.current.restoreFromChapters(chaptersRef.current);
-                 
-                const { entries: loadedEntries, isLegacyUnordered } =
-                  await persistenceService.current.loadGlossaryEntriesWithMeta();
-                let restoredEntries = loadedEntries;
-                if (isLegacyUnordered && loadedEntries.length > 0) {
-                  restoredEntries = recoverGlossaryOrderFromChapters(loadedEntries, chaptersRef.current);
-                  await persistenceService.current.replaceGlossary(restoredEntries);
-                }
-                savedGlossaryEntriesRef.current = restoredEntries.map(e => ({ ...e }));
-                setGlossaryEntries(restoredEntries);
-                updateLiveGlossary(glossaryEntriesToOutputStr(restoredEntries));
-                
-                const mergedRestoredConfig = { ...session.config, ...localApiConfig };
-                lastSavedConfigJsonRef.current = JSON.stringify(mergedRestoredConfig);
-                setConfig(mergedRestoredConfig);
-
-                bookStyleRolesAiDoneRef.current = Boolean(session.bookStyleRolesAiDone);
-                if (session.bookStyleRoles && Object.keys(session.bookStyleRoles).length > 0) {
-                  updateBookStyleRoles(session.bookStyleRoles);
-                } else {
-                  const cssForCensus =
-                    session.cssContents && session.cssContents.length > 0
-                      ? session.cssContents
-                      : cssContentsRef.current;
-                  runBookStyleClassification(
-                    chaptersRef.current,
-                    cssForCensus,
-                    mergedRestoredConfig,
-                    { allowAi: false, sessionSnapshot: session }
-                  ).catch(() => {});
-                }
-                lastLogTimestampRef.current = savedLogs.reduce(
-                  (max, l) => Math.max(max, l.timestamp || 0),
-                  0
-                );
-                setLogs(savedLogs);
-                updateProgress(session.progress);
-                const restoredStats = session.tokenStats || EMPTY_TOKEN_STATS;
-                tokenStatsRef.current = restoredStats;
-                setTokenStats(restoredStats);
-                
-                if (session.status === AppStatus.COMPLETED) {
-                     setStatus(AppStatus.COMPLETED);
-                     addLog("已恢复上次已完成的翻译会话。点击「重新导出」可重新生成电子书。", "info");
-
-                } else if (session.status !== AppStatus.IDLE) {
-                     setStatus(AppStatus.ERROR); // Use ERROR state to show "Resume" button
-                     addLog("已恢复中断的翻译会话。点击「继续翻译」即可继续。", "info");
-                }
-                
-                setRestoredSession(true);
-                const dummyFile = { name: session.fileName } as File;
-                setCurrentFile(dummyFile);
+          if (savedChapters.length > 0) {
+            let anyRefreshed = false;
+            const restoredCssProfiles =
+              session.cssContents && session.cssContents.length > 0
+                ? parseEpubCssProfiles(session.cssContents)
+                : undefined;
+            for (const ch of savedChapters) {
+              if (
+                epubService.current.refreshChapterPayloadIfNeeded(
+                  ch,
+                  restoredCssProfiles,
+                  session.bookStyleRoles
+                )
+              ) {
+                anyRefreshed = true;
+                persistenceService.current.updateChapter(ch).catch(() => {});
+              }
             }
-        } else {
-            setConfig(prev => {
-              const merged = { ...prev, ...localApiConfig };
-              lastSavedConfigJsonRef.current = JSON.stringify(merged);
-              return merged;
+            if (anyRefreshed) {
+              addLog('已自动净化历史缓存中残留的 Markdown 格式标记与图片标签。', 'info');
+            }
+
+            const sortedChapters = savedChapters.sort((a, b) => a.index - b.index);
+            await bookSession.hydrateBook({
+              fileName: session.fileName,
+              chapters: sortedChapters,
+              coverPath: session.coverPath,
+              opfPath: session.opfPath,
+              opfDir: session.opfDir,
+              cssFiles: session.cssFiles,
+              cssContents: session.cssContents || [],
+              bookStyleRoles: session.bookStyleRoles || {},
+              bookStyleRolesAiDone: Boolean(session.bookStyleRolesAiDone)
             });
+
+            if (session.cssContents && session.cssContents.length > 0) {
+              setBookCssTexts(session.cssContents);
+            } else {
+              persistenceService.current
+                .loadOriginalZip()
+                .then(async (zipBuf) => {
+                  if (!zipBuf) return;
+                  try {
+                    const zip = await new JSZip().loadAsync(zipBuf);
+                    const cssPaths =
+                      session.cssFiles && session.cssFiles.length > 0
+                        ? session.cssFiles
+                        : Object.keys(zip.files).filter((p) => /\.css$/i.test(p));
+                    const loadedCss: string[] = [];
+                    for (const p of cssPaths) {
+                      const f = zip.file(p);
+                      if (f) loadedCss.push(await f.async('string'));
+                    }
+                    if (loadedCss.length > 0) {
+                      bookSession.setBookMetadata({ cssContents: loadedCss });
+                      setBookCssTexts(loadedCss);
+                      if (Object.keys(bookSession.getBookMetadata().bookStyleRoles).length === 0) {
+                        runBookStyleClassification(
+                          bookSession.getChapters(),
+                          loadedCss,
+                          { ...session.config, ...localApiConfig },
+                          { allowAi: false, sessionSnapshot: session }
+                        ).catch(() => {});
+                      }
+                    }
+                  } catch {}
+                })
+                .catch(() => {});
+            }
+
+            await bookSession.loadGlossaryFromStore({ recoverLegacyOrder: true });
+
+            const mergedRestoredConfig = { ...session.config, ...localApiConfig };
+            lastSavedConfigJsonRef.current = JSON.stringify(mergedRestoredConfig);
+            bookSession.setConfig(mergedRestoredConfig);
+            setConfig(mergedRestoredConfig);
+
+            if (session.bookStyleRoles && Object.keys(session.bookStyleRoles).length > 0) {
+              updateBookStyleRoles(session.bookStyleRoles);
+            } else {
+              const cssForCensus =
+                session.cssContents && session.cssContents.length > 0
+                  ? session.cssContents
+                  : bookSession.getBookMetadata().cssContents;
+              runBookStyleClassification(
+                bookSession.getChapters(),
+                cssForCensus,
+                mergedRestoredConfig,
+                { allowAi: false, sessionSnapshot: session }
+              ).catch(() => {});
+            }
+
+            bookSession.setLastLogTimestamp(
+              savedLogs.reduce((max, l) => Math.max(max, l.timestamp || 0), 0)
+            );
+            setLogs(savedLogs);
+            bookSession.setProgress(session.progress);
+            bookSession.setTokenStats(session.tokenStats || EMPTY_TOKEN_STATS);
+
+            if (session.status === AppStatus.COMPLETED) {
+              bookSession.setStatus(AppStatus.COMPLETED);
+              addLog('已恢复上次已完成的翻译会话。点击「重新导出」可重新生成电子书。', 'info');
+            } else if (session.status !== AppStatus.IDLE) {
+              bookSession.setStatus(AppStatus.ERROR);
+              addLog('已恢复中断的翻译会话。点击「继续翻译」即可继续。', 'info');
+            }
+
+            setRestoredSession(true);
+            const dummyFile = { name: session.fileName } as File;
+            setCurrentFile(dummyFile);
+          }
+        } else {
+          setConfig((prev) => {
+            const merged = { ...prev, ...localApiConfig };
+            lastSavedConfigJsonRef.current = JSON.stringify(merged);
+            bookSession.setConfig(merged);
+            return merged;
+          });
         }
       } catch (e) {
-        console.error("Failed to initialize persistence:", e);
-        addLog("自动持久化缓存初始化失败。", "error");
+        console.error('Failed to initialize persistence:', e);
+        addLog('自动持久化缓存初始化失败。', 'error');
       }
     };
     init();
@@ -433,7 +389,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (
-      chaptersRef.current.length === 0 ||
+      getSession().getChapters().length === 0 ||
       !currentFile ||
       status === AppStatus.PARSING ||
       status === AppStatus.TRANSLATING ||
@@ -452,10 +408,7 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (chapters.length === 0 || status === AppStatus.PARSING || status === AppStatus.TRANSLATING) return;
-    const doneCount = chapters.filter(
-      (c) => isChapterNonTranslatable(c, config.smartSkip) || Boolean(c.translatedMarkdown)
-    ).length;
-    updateProgress(Math.min(100, (doneCount / chapters.length) * 100));
+    updateProgress(getSession().computeProgress(chapters, config.smartSkip));
   }, [config.smartSkip]);
 
   useEffect(() => {
@@ -478,116 +431,26 @@ const App: React.FC = () => {
   }, [exportNotification]);
 
   const optimizeGlossary = async () => {
-    if (isCleaningGlossaryRef.current) return;
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    if (bookSession.isGlossaryCleaning()) return;
 
-    let currentEntries: GlossaryEntry[];
     const pendingResolved = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
     if (pendingResolved.conflictKey) {
-      addLog(`术语「${pendingResolved.conflictKey}」已存在，已取消覆盖。`, "error");
+      addLog(`术语「${pendingResolved.conflictKey}」已存在，已取消覆盖。`, 'error');
     }
     const uiEntries = isBulkEdit
       ? hydrateGlossaryTiers(parseGlossaryEntries(liveGlossaryRef.current), glossaryEntries)
       : buildCleanedGlossaryEntries(pendingResolved.entries);
     const hasUnsavedUiEdits =
       glossaryEntriesToOutputStr(uiEntries) !==
-      glossaryEntriesToOutputStr(savedGlossaryEntriesRef.current);
+      glossaryEntriesToOutputStr(bookSession.getSavedGlossaryEntries());
 
     if (hasUnsavedUiEdits) {
       setEditingTermKey(null);
-      currentEntries = uiEntries;
+      await bookSession.optimizeGlossary({ overrideEntries: uiEntries });
     } else {
-      const { entries: rawEntries, isLegacyUnordered } =
-        await persistenceService.current.loadGlossaryEntriesWithMeta();
-      currentEntries =
-        isLegacyUnordered && rawEntries.length > 0
-          ? recoverGlossaryOrderFromChapters(rawEntries, chaptersRef.current)
-          : rawEntries;
-    }
-
-    const currentGlossaryText = glossaryEntriesToOutputStr(currentEntries);
-    const termCount = currentEntries.length;
-    if (termCount === 0) return;
-
-    setIsCleaningGlossary(true);
-    isCleaningGlossaryRef.current = true;
-    
-    try {
-        const aiService = new AiService(config, recordTokenUsage);
-        addLog(`[Agent] Smart Cleanup: Performing deep analysis on ${termCount} terms...`, 'process');
-
-        const optimizedText = await aiService.optimizeGlossary(currentGlossaryText);
-        const finalEntries = reconcileOptimizedGlossary(currentEntries, optimizedText);
-        if (termCount > 0 && finalEntries.length === 0) {
-          addLog(`[Agent] Smart Cleanup skipped: optimizer returned empty result, preserved existing ${termCount} terms.`, 'error');
-          return;
-        }
-        await persistenceService.current.replaceGlossary(finalEntries);
-        savedGlossaryEntriesRef.current = finalEntries.map(e => ({ ...e }));
-        setGlossaryEntries(finalEntries);
-        updateLiveGlossary(glossaryEntriesToOutputStr(finalEntries));
-        
-        const finalCount = finalEntries.length;
-        addLog(`[Agent] Smart Cleanup finished. Result: ${finalCount} / ${termCount} terms kept.`, 'success');
-    } catch (e) {
-        if (e instanceof Error && e.message === "PAUSE_SIGNAL") {
-            throw e;
-        }
-        console.error("Glossary optimization failed:", e);
-        addLog(`[Agent] Glossary optimization failed: ${e instanceof Error ? e.message : 'Unknown error'}`, 'error');
-    } finally {
-        while (pendingGlossaryQueueRef.current.length > 0) {
-          await flushPendingGlossaryQueue();
-        }
-        isCleaningGlossaryRef.current = false;
-        setIsCleaningGlossary(false);
-    }
-  };
-
-  const flushPendingGlossaryQueue = async () => {
-    if (pendingGlossaryQueueRef.current.length === 0) return;
-    const queuedDeltaEntries: GlossaryEntry[] = [];
-    const seenLower = new Set<string>();
-    while (pendingGlossaryQueueRef.current.length > 0) {
-      const batch = pendingGlossaryQueueRef.current.shift();
-      if (batch) {
-        for (const entry of batch) {
-          const lower = normalizeGlossaryKey(entry.key);
-          if (!lower || seenLower.has(lower)) continue;
-          seenLower.add(lower);
-          queuedDeltaEntries.push(entry);
-        }
-      }
-    }
-    if (queuedDeltaEntries.length > 0) {
-      try {
-        const prevEntries = [...savedGlossaryEntriesRef.current];
-        const addedCount = await persistenceService.current.saveGlossaryTerms(queuedDeltaEntries);
-        if (addedCount > 0) {
-          const masterEntries = await persistenceService.current.loadGlossaryEntries();
-          savedGlossaryEntriesRef.current = masterEntries.map(e => ({ ...e }));
-          setGlossaryEntries(masterEntries);
-          updateLiveGlossary(glossaryEntriesToOutputStr(masterEntries));
-
-          const prevLower = new Set(prevEntries.map(e => normalizeGlossaryKey(e.key)));
-          const newlyAddedFromQueue = masterEntries.filter(
-            e => !prevLower.has(normalizeGlossaryKey(e.key))
-          );
-          const cascadeChanges = filterSafeCascadeChanges(
-            detectGlossaryChanges({}, glossaryEntriesToRecord(newlyAddedFromQueue))
-          );
-          if (cascadeChanges.length > 0) {
-            const cascadedCount = await syncGlossaryChangesToChapters(
-              cascadeChanges,
-              { caseInsensitive: true }
-            );
-            if (cascadedCount > 0) {
-              addLog(`  > [术语回溯] 队列新词已回溯统一前文 ${cascadedCount} 处未译残留`, 'info');
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Failed to flush pending glossary queue:", err);
-      }
+      await bookSession.optimizeGlossary();
     }
   };
 
@@ -597,63 +460,47 @@ const App: React.FC = () => {
     }
   }, [logs, isLogDrawerOpen]);
 
-  const addLog = (message: string, type: ProcessingLog['type'] = 'info') => {
-    const timestamp = Math.max(Date.now(), lastLogTimestampRef.current + 1);
-    lastLogTimestampRef.current = timestamp;
-    const newLog: ProcessingLog = { timestamp, message, type };
-    setLogs(prev => [...prev, newLog]);
-    persistenceService.current.saveLog(newLog).catch(e => console.error("Failed to save log", e));
-  };
-
-  const recordTokenUsage = (usage: TokenUsage) => {
-    const prev = tokenStatsRef.current;
-    const next: TokenUsageStats = {
-      promptTokens: prev.promptTokens + usage.promptTokens,
-      cachedTokens: prev.cachedTokens + usage.cachedTokens,
-      completionTokens: prev.completionTokens + usage.completionTokens,
-      reasoningTokens: prev.reasoningTokens + usage.reasoningTokens,
-      totalTokens: prev.totalTokens + usage.totalTokens,
-      requestCount: prev.requestCount + 1,
-    };
-    tokenStatsRef.current = next;
-    setTokenStats(next);
-  };
-
   const runBookStyleClassification = async (
     chaptersList: Chapter[],
     cssTexts: string[],
     activeCfg: AppConfig,
     options?: { allowAi?: boolean; sessionSnapshot?: SessionState }
   ): Promise<BookStyleRoleMap> => {
+    const bookSession = getSession();
+    const meta = bookSession.getBookMetadata();
     const bodyChaptersHtml = chaptersList
       .filter((c) => !c.isFootnoteSource && Boolean(c.content))
       .map((c) => c.content);
     if (bodyChaptersHtml.length === 0) {
-      return bookStyleRolesRef.current;
+      return meta.bookStyleRoles;
     }
 
     const { candidates, roles: localRoles } = styleClassifierRef.current.classifyLocal(
       bodyChaptersHtml,
       cssTexts
     );
-    if (!bookStyleRolesAiDoneRef.current && Object.keys(bookStyleRolesRef.current).length === 0 && Object.keys(localRoles).length > 0) {
+    if (
+      !meta.bookStyleRolesAiDone &&
+      Object.keys(meta.bookStyleRoles).length === 0 &&
+      Object.keys(localRoles).length > 0
+    ) {
       updateBookStyleRoles(localRoles);
     }
 
     if (
       !options?.allowAi ||
-      bookStyleRolesAiDoneRef.current ||
+      bookSession.getBookMetadata().bookStyleRolesAiDone ||
       !activeCfg.apiKey ||
       !activeCfg.baseUrl ||
       candidates.length === 0 ||
       isClassifyingStylesRef.current
     ) {
-      return bookStyleRolesRef.current;
+      return bookSession.getBookMetadata().bookStyleRoles;
     }
 
     isClassifyingStylesRef.current = true;
     try {
-      const aiStyleService = new AiService(activeCfg, recordTokenUsage);
+      const aiStyleService = new AiService(activeCfg, bookSession.recordTokenUsage);
       let aiSucceeded = false;
       const { roles: mergedRoles } = await styleClassifierRef.current.classifyBookStylesAi(
         bodyChaptersHtml,
@@ -666,16 +513,16 @@ const App: React.FC = () => {
       );
 
       if (aiSucceeded) {
-        bookStyleRolesAiDoneRef.current = true;
+        bookSession.setBookMetadata({ bookStyleRolesAiDone: true });
       }
 
       if (Object.keys(mergedRoles).length > 0) {
         updateBookStyleRoles(mergedRoles);
 
-        const cssProfiles = getCachedCssProfiles(cssTexts);
+        const cssProfiles = bookSession.getCachedCssProfiles(cssTexts);
         const domEngine = new DomMutationEngine();
         let updatedAnyChapter = false;
-        const nextChapters = chaptersRef.current.map((ch) => {
+        const nextChapters = bookSession.getChapters().map((ch) => {
           if (ch.translatedMarkdown || ch.proofreadMarkdown || ch.isFootnoteSource || !ch.content) {
             return ch;
           }
@@ -699,8 +546,7 @@ const App: React.FC = () => {
         });
 
         if (updatedAnyChapter) {
-          chaptersRef.current = nextChapters;
-          setChapters(nextChapters);
+          bookSession.setChapters(nextChapters);
         }
 
         const latestSession = await persistenceService.current.loadSession();
@@ -710,8 +556,8 @@ const App: React.FC = () => {
             ...baseSession,
             cssContents: cssTexts.length > 0 ? cssTexts : baseSession.cssContents,
             bookStyleRoles: mergedRoles,
-            bookStyleRolesAiDone: bookStyleRolesAiDoneRef.current,
-            tokenStats: tokenStatsRef.current,
+            bookStyleRolesAiDone: bookSession.getBookMetadata().bookStyleRolesAiDone,
+            tokenStats: bookSession.getTokenStats(),
             lastUpdated: Date.now()
           });
         }
@@ -727,844 +573,309 @@ const App: React.FC = () => {
       isClassifyingStylesRef.current = false;
     }
 
-    return bookStyleRolesRef.current;
+    return bookSession.getBookMetadata().bookStyleRoles;
   };
 
   const handleFileSelect = async (file: File) => {
+    const bookSession = getSession();
     try {
-        await persistenceService.current.clearSession();
+      await bookSession.reset({ clearStore: true });
     } catch (e) {
-        console.error("Failed to clear background session:", e);
+      console.error('Failed to clear background session:', e);
+      await bookSession.reset({ clearStore: false });
     }
-    
+
     setCurrentFile(file);
     revokeDownloadUrl();
     setLogs([]);
-    lastLogTimestampRef.current = 0;
-    updateLiveGlossary('');
-    setGlossaryEntries([]);
-    savedGlossaryEntriesRef.current = [];
-    pendingGlossaryQueueRef.current = [];
-    activeChapterIndexRef.current = -1;
-    activeChunkIndexRef.current = 0;
-    driftFixesRef.current = [];
-    
-    chaptersRef.current = [];
-    setChapters([]);
     setPreviewChapter(null);
     setIsMissingZip(false);
     setExportNotification(null);
-    coverPathRef.current = undefined;
-    cssContentsRef.current = [];
     setBookCssTexts([]);
-    updateBookStyleRoles({});
-    bookStyleRolesAiDoneRef.current = false;
+    setBookStyleRoles({});
     isClassifyingStylesRef.current = false;
-    updateProgress(0);
-    setStatus(AppStatus.IDLE);
     setRestoredSession(false);
-    tokenStatsRef.current = EMPTY_TOKEN_STATS;
-    setTokenStats(EMPTY_TOKEN_STATS);
     addLog(`Selected file: ${file.name}`, 'info');
 
     try {
-        setStatus(AppStatus.PARSING);
-        addLog("Parsing EPUB and converting XHTML to Markdown...", "process");
-        const { 
-            chapters: extractedChapters, 
-            images, 
-            coverPath,
-            opfPath,
-            opfDir,
-            cssFiles,
-            cssContents,
-            detectedLanguage,
-            detectedLanguageSource
-        } = await epubService.current.parseEpub(file);
-        
-        opfPathRef.current = opfPath;
-        opfDirRef.current = opfDir;
-        cssFilesRef.current = cssFiles;
-        cssContentsRef.current = cssContents || [];
-        setBookCssTexts(cssContents || []);
+      bookSession.setStatus(AppStatus.PARSING);
+      addLog('Parsing EPUB and converting XHTML to Markdown...', 'process');
+      const {
+        chapters: extractedChapters,
+        images,
+        coverPath,
+        opfPath,
+        opfDir,
+        cssFiles,
+        cssContents,
+        detectedLanguage,
+        detectedLanguageSource
+      } = await epubService.current.parseEpub(file);
 
-        const nextConfig: AppConfig = {
-            ...config,
-            sourceLanguage: detectedLanguage || config.sourceLanguage
-        };
-        setConfig(nextConfig);
-        setDetectedLanguageInfo({
-            language: detectedLanguage,
-            source: detectedLanguageSource
-        });
+      setBookCssTexts(cssContents || []);
 
-        chaptersRef.current = extractedChapters;
-        setChapters(extractedChapters);
-        coverPathRef.current = coverPath;
-        footnotePoolRef.current = new FootnotePool();
+      const nextConfig: AppConfig = {
+        ...config,
+        sourceLanguage: detectedLanguage || config.sourceLanguage
+      };
+      bookSession.setConfig(nextConfig);
+      setConfig(nextConfig);
+      setDetectedLanguageInfo({
+        language: detectedLanguage,
+        source: detectedLanguageSource
+      });
 
-        await Promise.all([
-          file
-            .arrayBuffer()
-            .then((arrayBuffer) => persistenceService.current.saveOriginalZip(arrayBuffer))
-            .catch((zipError) => {
-              console.error("Failed to save original ZIP:", zipError);
-            }),
-          persistenceService.current.saveChapters(extractedChapters),
-          persistenceService.current.saveImages(images)
-        ]);
-        
-        const initialSession: SessionState = {
-            status: AppStatus.IDLE, // Keep IDLE so user can review chapters before starting
-            config: nextConfig,
-            progress: 0,
-            fileName: file.name,
-            coverPath: coverPath,
-            lastUpdated: Date.now(),
-            opfPath,
-            opfDir,
-            cssFiles,
-            cssContents: cssContents || []
-        };
-        lastSavedConfigJsonRef.current = JSON.stringify(nextConfig);
-        await persistenceService.current.saveSession(initialSession);
+      const originalZip = await file.arrayBuffer().catch((zipError) => {
+        console.error('Failed to save original ZIP:', zipError);
+        return undefined;
+      });
+      await bookSession.hydrateBook({
+        fileName: file.name,
+        chapters: extractedChapters,
+        coverPath,
+        opfPath,
+        opfDir,
+        cssFiles,
+        cssContents: cssContents || [],
+        originalZip,
+        images,
+        persist: true
+      });
 
-        const totalInternalizedNotes = extractedChapters.reduce(
-            (sum, c) => sum + Object.keys(c.internalizedFootnotes || {}).length,
-            0
+      const initialSession: SessionState = {
+        status: AppStatus.IDLE,
+        config: nextConfig,
+        progress: 0,
+        fileName: file.name,
+        coverPath,
+        lastUpdated: Date.now(),
+        opfPath,
+        opfDir,
+        cssFiles,
+        cssContents: cssContents || []
+      };
+      lastSavedConfigJsonRef.current = JSON.stringify(nextConfig);
+      await persistenceService.current.saveSession(initialSession);
+
+      const totalInternalizedNotes = extractedChapters.reduce(
+        (sum, c) => sum + Object.keys(c.internalizedFootnotes || {}).length,
+        0
+      );
+      const fnSourceCount = extractedChapters.filter((c) => c.isFootnoteSource).length;
+      addLog(`Extracted ${extractedChapters.length} chapters and ${Object.keys(images).length} images.`, 'success');
+      addLog(`Detected source language: ${detectedLanguage} (via ${detectedLanguageSource}).`, 'info');
+      if (totalInternalizedNotes > 0) {
+        addLog(
+          `Internalized ${totalInternalizedNotes} cross-file/same-page footnotes (${fnSourceCount} source file(s) protected with 0-Offset).`,
+          'info'
         );
-        const fnSourceCount = extractedChapters.filter(c => c.isFootnoteSource).length;
-        addLog(`Extracted ${extractedChapters.length} chapters and ${Object.keys(images).length} images.`, "success");
-        addLog(`Detected source language: ${detectedLanguage} (via ${detectedLanguageSource}).`, "info");
-        if (totalInternalizedNotes > 0) {
-            addLog(`Internalized ${totalInternalizedNotes} cross-file/same-page footnotes (${fnSourceCount} source file(s) protected with 0-Offset).`, "info");
-        }
-        if (coverPath) {
-            addLog(`Cover image detected.`, 'info');
-        }
+      }
+      if (coverPath) {
+        addLog('Cover image detected.', 'info');
+      }
 
-        if (config.apiKey && config.baseUrl && extractedChapters.some(c => c.classification?.category === 'ambiguous')) {
-            const aiClassifier = new AiService(config, recordTokenUsage);
-            pageClassifierRef.current.classifyAmbiguousPagesAi(
-                extractedChapters,
-                (payload) => aiClassifier.classifyPageSnippet(payload),
-                (updatedCh, idx) => {
-                    const current = chaptersRef.current[idx];
-                    if (!current || current.classification?.stage === 'user_override' || current.isSystemProtected) {
-                        return;
-                    }
-                    chaptersRef.current[idx] = updatedCh;
-                    setChapters([...chaptersRef.current]);
-                    persistenceService.current.updateChapter(updatedCh).catch(() => {});
-                }
-            ).catch(() => {});
-        }
+      if (config.apiKey && config.baseUrl && extractedChapters.some((c) => c.classification?.category === 'ambiguous')) {
+        const aiClassifier = new AiService(config, bookSession.recordTokenUsage);
+        pageClassifierRef.current
+          .classifyAmbiguousPagesAi(
+            extractedChapters,
+            (payload) => aiClassifier.classifyPageSnippet(payload),
+            (updatedCh, idx) => {
+              const current = bookSession.getChapters()[idx];
+              if (!current || current.classification?.stage === 'user_override' || current.isSystemProtected) {
+                return;
+              }
+              bookSession.updateChapterAt(idx, updatedCh, true);
+            }
+          )
+          .catch(() => {});
+      }
 
-        runBookStyleClassification(
-          extractedChapters,
-          cssContents || [],
-          nextConfig,
-          { allowAi: false, sessionSnapshot: initialSession }
-        ).catch(() => {});
-        
-        setSelectedChapterIndex(0);
-        setViewMode('preview');
-        setStatus(AppStatus.IDLE); // Return to idle for user to adjust settings/chapters
+      runBookStyleClassification(
+        extractedChapters,
+        cssContents || [],
+        nextConfig,
+        { allowAi: false, sessionSnapshot: initialSession }
+      ).catch(() => {});
+
+      setSelectedChapterIndex(0);
+      setViewMode('preview');
+      bookSession.setStatus(AppStatus.IDLE);
     } catch (parseError) {
-        console.error("Auto-parse failed:", parseError);
-        addLog(`Failed to parse EPUB: ${parseError instanceof Error ? parseError.message : 'Unknown error'}`, "error");
-        setStatus(AppStatus.ERROR);
+      console.error('Auto-parse failed:', parseError);
+      addLog(`Failed to parse EPUB: ${parseError instanceof Error ? parseError.message : 'Unknown error'}`, 'error');
+      bookSession.setStatus(AppStatus.ERROR);
     }
   };
 
   const handleReset = async () => {
-    abortControllerRef.current?.abort();
-    abortControllerRef.current = null;
-    isProcessingRef.current = false;
-    isPauseRequested.current = false;
-    addLog("Clearing all cache and state...", "info");
+    const bookSession = getSession();
+    addLog('Clearing all cache and state...', 'info');
     try {
-        await persistenceService.current.clearSession();
-        addLog("Database cleared successfully.", "success");
+      await bookSession.reset({ clearStore: true });
+      addLog('Database cleared successfully.', 'success');
     } catch (e) {
-        console.error("Failed to clear session from DB:", e);
-        addLog("Failed to clear database cache. Some data may persist.", "error");
+      console.error('Failed to clear session from DB:', e);
+      await bookSession.reset({ clearStore: false });
+      addLog('Failed to clear database cache. Some data may persist.', 'error');
     }
     revokeDownloadUrl();
     setLogs([]);
-    lastLogTimestampRef.current = 0;
-    updateLiveGlossary('');
-    setGlossaryEntries([]);
-    savedGlossaryEntriesRef.current = [];
     setEditingTermKey(null);
-    pendingGlossaryQueueRef.current = [];
-    activeChapterIndexRef.current = -1;
-    activeChunkIndexRef.current = 0;
-    driftFixesRef.current = [];
-    footnotePoolRef.current = new FootnotePool();
-    chaptersRef.current = [];
-    setChapters([]);
     setSelectedChapterIndex(0);
     setPreviewChapter(null);
     setIsMissingZip(false);
     setExportNotification(null);
-    coverPathRef.current = undefined;
-    opfPathRef.current = undefined;
-    opfDirRef.current = undefined;
-    cssFilesRef.current = undefined;
-    cssContentsRef.current = [];
     setBookCssTexts([]);
-    updateBookStyleRoles({});
-    bookStyleRolesAiDoneRef.current = false;
+    setBookStyleRoles({});
     isClassifyingStylesRef.current = false;
-    updateProgress(0);
-    setStatus(AppStatus.IDLE);
     setCurrentFile(null);
     setDetectedLanguageInfo(null);
     setRestoredSession(false);
     setShowConfirmReset(false);
-    tokenStatsRef.current = EMPTY_TOKEN_STATS;
-    setTokenStats(EMPTY_TOKEN_STATS);
+    setIgnoredAuditTerms([]);
+    setIgnoredAuditIssueIds([]);
     lastSavedConfigJsonRef.current = JSON.stringify(config);
-    addLog("Workflow reset.", "info");
+    addLog('Workflow reset.', 'info');
   };
 
-  const SOURCE_LANG_ZH_MAP: Record<string, string> = {
-    English: '英语',
-    Japanese: '日语',
-    Korean: '韩语',
-    French: '法语',
-    German: '德语',
-    Spanish: '西班牙语',
-    Russian: '俄语',
-    Italian: '意大利语',
-    Portuguese: '葡萄牙语',
-    Dutch: '荷兰语',
-    Arabic: '阿拉伯语',
-    Latin: '拉丁语',
-    Chinese: '中文',
+  const hasTranslatedContent = useMemo(
+    () => chapters.some((ch) => Boolean(ch.proofreadMarkdown || ch.translatedMarkdown)),
+    [chapters]
+  );
+
+  const qualityAuditSummary = useMemo(
+    () =>
+      auditBookTranslationQuality(chapters, {
+        targetLanguage: 'Chinese (Simplified)',
+        smartSkip: config.smartSkip,
+        glossaryEntries,
+        ignoredTerms: ignoredAuditTerms,
+        ignoredIssueIds: ignoredAuditIssueIds
+      }),
+    [chapters, config.smartSkip, glossaryEntries, ignoredAuditTerms, ignoredAuditIssueIds]
+  );
+
+  const invalidateStaleExport = () => {
+    revokeDownloadUrl();
+    setExportNotification(null);
   };
 
-  const buildEffectiveSystemInstruction = (cfg: AppConfig): string => {
-    const rawSource = cfg.sourceLanguage.trim() || 'English';
-    const localizedSource = SOURCE_LANG_ZH_MAP[rawSource] || rawSource;
-    let basePrompt = '';
-    if (cfg.enableProofreading) {
-      basePrompt = TWO_STEP_BASE_PROMPT.replace(/\[SOURCE_LANG\]/g, localizedSource);
-    } else if (cfg.useRecommendedPrompts) {
-      basePrompt = RECOMMENDED_TRANSLATION_PROMPT.replace(/\[SOURCE_LANG\]/g, localizedSource);
-    } else {
-      basePrompt = `你是一位专业的文学翻译专家。请把${localizedSource}内容重写为中文，确保译文生动、地道，并保持原有的段落结构与占位符标签，严禁生成任何标题符号（#）或引用块符号（>）。`;
+  const handleCleanAllProtocolTags = async () => {
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    const res = await bookSession.cleanAllLeakedProtocolTags();
+    if (res.cleanedParagraphs > 0) {
+      invalidateStaleExport();
     }
-
-    return cfg.additionalContext
-      ? `${basePrompt}\n\n【书籍元信息与特定翻译要求】\n${cfg.additionalContext}`
-      : basePrompt;
   };
 
-  interface PrecomputedChapterChunks {
-    chapterIndex: number;
-    chunks: Array<{
-      text: string;
-      notes: Array<{ dedupeKey: string; text: string }>;
-    }>;
-  }
+  const handleCleanSingleProtocolTag = async (issue: QualityAuditIssue) => {
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    const cleaned = stripLeakedProtocolTags(issue.translatedParagraph, issue.sourceParagraph).cleanedText;
+    const changed = await bookSession.updateChapterParagraph(
+      issue.chapterIndex,
+      issue.paragraphIndex,
+      cleaned
+    );
+    if (changed) {
+      addLog(`已清理「${issue.chapterTitle}」第 ${issue.paragraphIndex + 1} 段的残留协议标记。`, 'success');
+      invalidateStaleExport();
+    }
+  };
 
-  const buildPrecomputedBookChunks = (
-    chaptersList: Chapter[],
-    aiService: AiService,
-    enableProofreading: boolean
-  ): Array<PrecomputedChapterChunks | null> => {
-    const chunkSize = enableProofreading ? 1800 : undefined;
-    return chaptersList.map((ch, idx) => {
-      if (!ch) return null;
-      const bodyText = (ch.slottedMarkdown || ch.markdown || '').trim();
-      if (!bodyText) return null;
-      const chapterIndex = ch.index ?? idx;
-      const rawChunks = aiService.splitTextIntoChunks(bodyText, chunkSize);
-      const fns = ch.internalizedFootnotes || {};
-      return {
-        chapterIndex,
-        chunks: rawChunks.map((chunk) => {
-          const notes: Array<{ dedupeKey: string; text: string }> = [];
-          for (const fnId of extractFootnoteSlots(chunk)) {
-            const cleanId = fnId.replace(/^fn-/, '');
-            const fnNode = fns[cleanId] || fns[fnId] || fns[`fn-${cleanId}`];
-            if (!fnNode?.plainText) continue;
-            const trimmed = fnNode.plainText.trim();
-            if (!trimmed) continue;
-            const dedupeKey = fnNode.key || `${chapterIndex}:${fnNode.namespaceId || fnNode.originalId}`;
-            notes.push({ dedupeKey, text: trimmed });
-          }
-          return { text: chunk, notes };
-        })
-      };
+  const handleRetranslateAuditIssue = async (issue: QualityAuditIssue) => {
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    const res = await bookSession.retranslateChapterParagraph(issue.chapterIndex, issue.paragraphIndex, {
+      hintTerms: issue.kind === 'mixed_inline_word' ? issue.matchedTerms : undefined
     });
+    if (res.success) {
+      invalidateStaleExport();
+    }
   };
 
-  const slicePosteriorChunksFromPrecomputed = (
-    precomputed: Array<PrecomputedChapterChunks | null>,
-    chaptersList: Chapter[],
-    currentIndex: number,
-    smartSkip: boolean
-  ): PosteriorChunkInput[] => {
-    const result: PosteriorChunkInput[] = [];
-    const seenFootnoteKeys = new Set<string>();
-    const start = Math.max(0, currentIndex + 1);
-    for (let i = start; i < chaptersList.length; i++) {
-      const ch = chaptersList[i];
-      if (!ch || isChapterNonTranslatable(ch, smartSkip)) continue;
-      const entry = precomputed[i];
-      if (!entry) continue;
-      for (const chunkItem of entry.chunks) {
-        const noteTexts: string[] = [];
-        for (const n of chunkItem.notes) {
-          if (seenFootnoteKeys.has(n.dedupeKey)) continue;
-          seenFootnoteKeys.add(n.dedupeKey);
-          noteTexts.push(n.text);
-        }
-        const combined = noteTexts.length > 0 ? `${chunkItem.text}\n${noteTexts.join('\n')}` : chunkItem.text;
-        result.push({ chapterIndex: entry.chapterIndex, text: combined });
-      }
+  const handleRetranslateAllAuditIssues = async (issues: QualityAuditIssue[]) => {
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    let fixedCount = 0;
+    const visited = new Set<string>();
+    for (const issue of issues) {
+      const key = `${issue.chapterIndex}:${issue.paragraphIndex}`;
+      if (visited.has(key)) continue;
+      visited.add(key);
+      const res = await bookSession.retranslateChapterParagraph(issue.chapterIndex, issue.paragraphIndex, {
+        hintTerms: issue.kind === 'mixed_inline_word' ? issue.matchedTerms : undefined
+      });
+      if (res.success) fixedCount++;
     }
-    return result;
+    if (fixedCount > 0) {
+      addLog(`批量单段重译完成，共更新 ${fixedCount} 个段落。`, 'success');
+      invalidateStaleExport();
+    }
   };
 
-  const processChapter = async (
-    index: number, 
-    aiService: AiService, 
-    chapters: Chapter[], 
-    effectiveSystemInstruction: string,
-    forceTranslateIndices: number[] = [],
-    startGlossary: string = "",
-    precomputedBookChunks?: Array<PrecomputedChapterChunks | null>
-  ): Promise<string> => {
-    const chapter = chapters[index];
-    const activeCssProfiles = getCachedCssProfiles();
-    if (
-      epubService.current.refreshChapterPayloadIfNeeded(
-        chapter,
-        activeCssProfiles,
-        bookStyleRolesRef.current
-      )
-    ) {
-        await persistenceService.current.updateChapter(chapter);
-        setChapters([...chaptersRef.current]);
+  const handleSaveAuditManualEdit = async (issue: QualityAuditIssue, nextText: string) => {
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    const changed = await bookSession.updateChapterParagraph(
+      issue.chapterIndex,
+      issue.paragraphIndex,
+      nextText
+    );
+    if (changed) {
+      addLog(`已保存「${issue.chapterTitle}」第 ${issue.paragraphIndex + 1} 段的手动修改。`, 'success');
+      invalidateStaleExport();
     }
-    let updated = false;
-    const freshEntries = await persistenceService.current.loadGlossaryEntries();
-    savedGlossaryEntriesRef.current = freshEntries.map(e => ({ ...e }));
-    const effectiveEntries =
-      pendingGlossaryQueueRef.current.length > 0
-        ? mergeGlossaryEntries(freshEntries, pendingGlossaryQueueRef.current.flat())
-        : freshEntries;
-    let currentGlossary = glossaryEntriesToOutputStr(effectiveEntries);
-    if (!currentGlossary && startGlossary) {
-      currentGlossary = startGlossary;
-    }
-    
-    if (!chapter.markdown || chapter.markdown.trim().length < 10) {
-       if (!chapter.translatedMarkdown) { 
-           addLog(`Skipping empty/short chapter: ${chapter.title}`, "info");
-       }
-       return currentGlossary;
-    }
-    
-    if (
-      isFootnoteSourceChapter(chapter) ||
-      isChapterEffectivelySkippable(chapter, config.smartSkip)
-    ) {
-        return currentGlossary;
-    }
-
-    if (isChapterEffectivelyReference(chapter, config.smartSkip)) {
-        const hasStaleTranslation = Boolean(
-            chapter.translatedMarkdown !== undefined ||
-            chapter.proofreadMarkdown !== undefined ||
-            (chapter.translatedChunks && chapter.translatedChunks.length > 0) ||
-            (chapter.proofreadChunks && chapter.proofreadChunks.length > 0) ||
-            (chapter.translatedFootnotes && Object.keys(chapter.translatedFootnotes).length > 0)
-        );
-        if (hasStaleTranslation) {
-            addLog(`Keeping "${chapter.title}" as original (Reference mode)...`, "info");
-            chapter.translatedMarkdown = undefined;
-            chapter.proofreadMarkdown = undefined;
-            chapter.translatedChunks = undefined;
-            chapter.proofreadChunks = undefined;
-            chapter.fallbackChunks = undefined;
-            chapter.fallbackProofreadChunks = undefined;
-            chapter.translatedFootnotes = undefined;
-            chapter.chunkGlossaries = undefined;
-            chapter.glossary = undefined;
-            updated = true;
-            await persistenceService.current.updateChapter(chapter);
-            setChapters([...chaptersRef.current]);
-        }
-        return currentGlossary;
-    }
-
-    const needsProofread = config.enableProofreading && !chapter.proofreadMarkdown;
-    if (chapter.translatedMarkdown && !needsProofread && forceTranslateIndices.length === 0) {
-        return currentGlossary;
-    } else {
-        setStatus(AppStatus.TRANSLATING);
-        setSelectedChapterIndex(index);
-        addLog(`Translating [${index+1}/${chapters.length}]: ${chapter.title}${forceTranslateIndices.length ? ' (Retrying failed parts)' : ''}`, "process");
-        
-        if (!chapter.translatedChunks) chapter.translatedChunks = [];
-        if (!chapter.fallbackChunks) chapter.fallbackChunks = [];
-        if (!chapter.chunkGlossaries) chapter.chunkGlossaries = [];
-        
-        const initialGlossaryForChapter = currentGlossary;
-        const activePrecomputed =
-          precomputedBookChunks ||
-          buildPrecomputedBookChunks(chapters, aiService, config.enableProofreading);
-        const posteriorBookChunks = slicePosteriorChunksFromPrecomputed(
-          activePrecomputed,
-          chapters,
-          index,
-          config.smartSkip
-        );
-
-        const result = await aiService.translateContent(
-            chapter.markdown, 
-            'Chinese (Simplified)', 
-            effectiveSystemInstruction,
-            async (current, total, chunkResult, updatedGlossary, isFallback, stats, chunkFootnotes, chunkUsage) => {
-                activeChapterIndexRef.current = index;
-                activeChunkIndexRef.current = current;
-
-                if (isPauseRequested.current) {
-                    throw new Error("PAUSE_SIGNAL");
-                }
-                if (isFallback) {
-                  const reasonSuffix = stats?.fallbackReason ? ` (${stats.fallbackReason})` : '';
-                  addLog(`  > ⚠️ API returned empty/error for part ${current}/${total} of "${chapter.title}"${reasonSuffix}. Kept original.`, 'error');
-                  if (!chapter.fallbackChunks!.includes(current - 1)) {
-                      chapter.fallbackChunks!.push(current - 1);
-                  }
-              } else {
-                  const rawDeltaEntries = stats?.addedEntries && stats.addedEntries.length > 0
-                      ? stats.addedEntries
-                      : updatedGlossary
-                        ? parseGlossaryEntries(updatedGlossary)
-                        : [];
-                  if (rawDeltaEntries.length > 0) {
-                      const existingLower = new Set([
-                          ...savedGlossaryEntriesRef.current.map(e => normalizeGlossaryKey(e.key)),
-                          ...parseGlossaryEntries(currentGlossary).map(e => normalizeGlossaryKey(e.key))
-                      ]);
-                      const trulyNewEntries: GlossaryEntry[] = [];
-                      for (const entry of rawDeltaEntries) {
-                          const lower = normalizeGlossaryKey(entry.key);
-                          if (!lower || existingLower.has(lower)) continue;
-                          existingLower.add(lower);
-                          trulyNewEntries.push(entry);
-                      }
-
-                      if (trulyNewEntries.length > 0) {
-                          if (isCleaningGlossaryRef.current) {
-                              pendingGlossaryQueueRef.current.push(trulyNewEntries);
-                              const mergedEntries = mergeGlossaryEntries(
-                                  parseGlossaryEntries(currentGlossary),
-                                  trulyNewEntries
-                              );
-                              currentGlossary = glossaryEntriesToOutputStr(mergedEntries);
-                          } else {
-                              const addedCount = await persistenceService.current.saveGlossaryTerms(trulyNewEntries);
-                              if (addedCount > 0) {
-                                  const masterEntries = mergeGlossaryEntries(
-                                      savedGlossaryEntriesRef.current,
-                                      trulyNewEntries
-                                  );
-                                  savedGlossaryEntriesRef.current = masterEntries.map(e => ({ ...e }));
-                                  setGlossaryEntries(masterEntries);
-                                  const fullStr = glossaryEntriesToOutputStr(masterEntries);
-                                  updateLiveGlossary(fullStr);
-                                  currentGlossary = fullStr;
-
-                                  const cascadeChanges = filterSafeCascadeChanges(
-                                      detectGlossaryChanges({}, glossaryEntriesToRecord(trulyNewEntries))
-                                  );
-                                  if (cascadeChanges.length > 0) {
-                                      const cascadedCount = await syncGlossaryChangesToChapters(
-                                          cascadeChanges,
-                                          { caseInsensitive: true }
-                                      );
-                                      if (cascadedCount > 0) {
-                                          addLog(`  > [术语回溯] 新增术语已回溯统一前文 ${cascadedCount} 处未译残留`, 'info');
-                                      }
-                                  }
-                              }
-                          }
-                      }
-                  }
-
-                  let glossaryInfo = '';
-                  if (stats && stats.originalCount > 0) {
-                      const dropped = stats.originalCount - stats.filteredCount;
-                      const hasTierBreakdown = (stats.coreCount ?? 0) + (stats.chunkCount ?? 0) > 0;
-                      const tierDetail = hasTierBreakdown
-                        ? ` [${stats.coreCount ?? 0} core, ${stats.chunkCount ?? 0} chunk]`
-                        : '';
-                      glossaryInfo = `(Glossary: ${stats.filteredCount} kept${tierDetail}, ${dropped} dropped)`;
-                  } else {
-                      const termCount = updatedGlossary ? updatedGlossary.trim().split('\n').filter(l => l.trim()).length : 0;
-                      glossaryInfo = `(New Glossary: ${termCount} entries)`;
-                  }
-                  
-                  const actionWord = config.enableProofreading ? "Translated & Reviewed" : "Translated";
-                  addLog(`  > ${actionWord} part ${current}/${total} of "${chapter.title}"... ${glossaryInfo}${formatUsageTag(chunkUsage)}`, 'info');
-                  if (stats?.silentDrifts && stats.silentDrifts.length > 0) {
-                      for (const d of stats.silentDrifts) {
-                          addLog(
-                            `  > [术语审计] "${chapter.title}" 第 ${current}/${total} 部分原文命中 "${d.key}" (${d.sourceHits} 处)，译文未见标准译名 "${d.expectedTarget}"`,
-                            'info'
-                          );
-                      }
-                  }
-                  if (stats?.corruptedCharCount && stats.corruptedCharCount > 0) {
-                      addLog(
-                        `  > ⚠️ 检测到模型返回 ${stats.corruptedCharCount} 处编码乱码字符（\uFFFD），建议在章节列表中手动重译「${chapter.title}」第 ${current}/${total} 部分。`,
-                        'error'
-                      );
-                  }
-                  
-
-                  if (chapter.fallbackChunks) {
-                    chapter.fallbackChunks = chapter.fallbackChunks.filter(idx => idx !== current - 1);
-                  }
-              }
-              
-              if (chunkFootnotes && Object.keys(chunkFootnotes).length > 0) {
-                  chapter.translatedFootnotes = {
-                      ...(chapter.translatedFootnotes || {}),
-                      ...chunkFootnotes
-                  };
-              }
-
-              if (chapter.translatedChunks) {
-                  chapter.translatedChunks![current - 1] = chunkResult;
-                  if (!isFallback) {
-                      if (!chapter.chunkGlossaries) chapter.chunkGlossaries = [];
-                      chapter.chunkGlossaries[current - 1] = updatedGlossary || '';
-                  }
-                  chapter.translatedMarkdown = chapter.translatedChunks.filter(Boolean).join('\n\n');
-                  setChapters([...chaptersRef.current]);
-                  await Promise.all([
-                    persistenceService.current.updateChapter(chapter),
-                    saveSessionState(AppStatus.TRANSLATING)
-                  ]);
-              }
-
-              return currentGlossary;
-          },
-          chapter.translatedChunks,
-          forceTranslateIndices,
-          initialGlossaryForChapter,
-          '',
-          chapter.internalizedFootnotes || {},
-          footnotePoolRef.current,
-          {
-              initialGlossaryEntries: effectiveEntries,
-              posteriorBookChunks,
-              currentChapterIndex: chapter.index ?? index
-          }
-        );
-        chapter.translatedMarkdown = result.content;
-        chapter.translatedFootnotes = {
-            ...(chapter.translatedFootnotes || {}),
-            ...(result.translatedFootnotes || {})
-        };
-        chapter.glossary = result.glossary;
-        if (result.driftFixes && result.driftFixes.length > 0) {
-            for (const fix of result.driftFixes) {
-                driftFixesRef.current.push({ chapterTitle: chapter.title, ...fix });
-                addLog(`  > [术语修正] "${chapter.title}" 中 "${fix.key}" 的漂移译名 "${fix.newVal}" 已统一为 "${fix.oldVal}" (${fix.count} 处)`, "info");
-            }
-        }
-        
-        currentGlossary = result.glossary;
-        
-        if (config.enableProofreading) {
-            chapter.proofreadMarkdown = result.content;
-            chapter.proofreadChunks = [...(chapter.translatedChunks || [])];
-            chapter.fallbackProofreadChunks = [...(chapter.fallbackChunks || [])];
-        } else {
-            chapter.proofreadMarkdown = undefined;
-            chapter.proofreadChunks = undefined;
-            chapter.fallbackProofreadChunks = undefined;
-        }
-
-        updated = true;
-        setChapters([...chaptersRef.current]);
-    }
-
-    if (updated) {
-        await persistenceService.current.updateChapter(chapter);
-    }
-    return currentGlossary;
   };
 
   const handleRetryChapter = async (index: number) => {
-    if (isProcessingRef.current) {
-      return;
-    }
-    if (
-      status !== AppStatus.IDLE &&
-      status !== AppStatus.ERROR &&
-      status !== AppStatus.COMPLETED &&
-      status !== AppStatus.PAUSED
-    ) {
-      return;
-    }
+    const bookSession = getSession();
+    bookSession.setConfig(config);
     const prevStatus = status;
-    isProcessingRef.current = true;
-    isPauseRequested.current = false;
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    setStatus(AppStatus.TRANSLATING);
-    
-    try {
-        const aiService = new AiService(config, recordTokenUsage, controller.signal);
-        const chapters = chaptersRef.current;
-        const chapter = chapters[index];
-        const activeCssProfiles = getCachedCssProfiles();
-        if (
-          epubService.current.refreshChapterPayloadIfNeeded(
-            chapter,
-            activeCssProfiles,
-            bookStyleRolesRef.current
-          )
-        ) {
-            await persistenceService.current.updateChapter(chapter);
-            setChapters([...chaptersRef.current]);
-        }
-        footnotePoolRef.current.restoreFromChapters(chapters);
 
-        if (isChapterNonTranslatable(chapter, config.smartSkip)) {
-            addLog(`Chapter "${chapter.title}" is marked as skipped/reference/footnote-source and does not need translation.`, 'info');
-            setStatus(prevStatus);
-            return;
+    const res = await bookSession.retryChapter(index, {
+      prevStatus,
+      beforeTranslate: async () => {
+        if (!bookSession.getBookMetadata().bookStyleRolesAiDone) {
+          if (config.apiKey && config.baseUrl) {
+            addLog('正在使用大模型识别全书 CSS 排版语义（1-Shot）...', 'process');
+          }
+          await runBookStyleClassification(
+            bookSession.getChapters(),
+            bookSession.getBookMetadata().cssContents,
+            config,
+            { allowAi: true }
+          ).catch(() => {});
         }
+      }
+    });
 
-        if (!bookStyleRolesAiDoneRef.current) {
-            if (config.apiKey && config.baseUrl) {
-                addLog("正在使用大模型识别全书 CSS 排版语义（1-Shot）...", "process");
-            }
-            await runBookStyleClassification(
-                chaptersRef.current,
-                cssContentsRef.current,
-                config,
-                { allowAi: true }
-            ).catch(() => {});
-        }
-        const activeChapters = chaptersRef.current;
-        const activeChapter = activeChapters[index];
-        {
-            const sourceChunks = aiService.splitTextIntoChunks(
-                activeChapter.markdown,
-                config.enableProofreading ? 1800 : undefined
-            );
-            
-            const explicit = activeChapter.fallbackChunks || [];
-            const implicit: number[] = [];
-            sourceChunks.forEach((sChunk, i) => {
-                const trimmed = sChunk.trim();
-                if (trimmed.length > 20 && activeChapter.translatedMarkdown?.includes(trimmed)) {
-                    implicit.push(i);
-                }
-            });
-            activeChapter.fallbackChunks = [...new Set([...explicit, ...implicit])].sort((a,b) => a-b);
-            
-            if (!activeChapter.translatedChunks || activeChapter.translatedChunks.length !== sourceChunks.length) {
-                activeChapter.translatedChunks = new Array(sourceChunks.length).fill(null);
-                activeChapter.chunkGlossaries = new Array(sourceChunks.length).fill('');
-            }
-        }
+    if (res.skipped || res.paused || res.failed) {
+      return;
+    }
 
-        const effectiveSystemInstruction = buildEffectiveSystemInstruction(config);
-            
-        let failedIndices = [...(activeChapter.fallbackChunks || [])];
-        if (config.enableProofreading && activeChapter.fallbackProofreadChunks) {
-            activeChapter.fallbackProofreadChunks.forEach(idx => {
-                if (!failedIndices.includes(idx)) failedIndices.push(idx);
-            });
-        }
-        failedIndices.sort((a, b) => a - b);
-        
-        if (failedIndices.length === 0 && (activeChapter.translatedMarkdown || activeChapter.proofreadMarkdown)) {
-            addLog(`Chapter "${activeChapter.title}" requested for full re-translation.`, 'info');
-            const sourceChunks = aiService.splitTextIntoChunks(activeChapter.markdown, config.enableProofreading ? 1800 : undefined);
-            failedIndices = sourceChunks.map((_, i) => i);
-            activeChapter.chunkGlossaries = new Array(sourceChunks.length).fill('');
-        }
-        
-        const freshEntries = await persistenceService.current.loadGlossaryEntries();
-        const runningGlossary = glossaryEntriesToOutputStr(freshEntries);
-        
-        await processChapter(index, aiService, activeChapters, effectiveSystemInstruction, failedIndices, runningGlossary);
-        
-        const totalSteps = chapters.length;
-        const stepsDoneCount = chapters.reduce((acc, c) => {
-            if (isChapterNonTranslatable(c, config.smartSkip)) return acc + 1;
-            const tDone = c.translatedMarkdown ? 1 : 0;
-            return acc + tDone;
-        }, 0);
-        const currentProgress = Math.min(100, (stepsDoneCount / totalSteps) * 100);
-        updateProgress(currentProgress);
-        
-        if ((prevStatus === AppStatus.COMPLETED || Math.floor(currentProgress) >= 100) && currentFile) {
-            await rebuildEpub(chapters, config, currentFile.name);
-        } else {
-            if (prevStatus !== AppStatus.COMPLETED) {
-                setStatus(AppStatus.IDLE);
-            } else {
-                setStatus(prevStatus);
-            }
-        }
-    } catch (e) {
-        if (e instanceof Error && e.message === "PAUSE_SIGNAL") {
-            addLog("Process paused by user.", "info");
-            setStatus(AppStatus.PAUSED);
-            await saveSessionState(AppStatus.PAUSED);
-            return;
-        }
-        addLog(`Retry failed: ${e instanceof Error ? e.message : 'Unknown error'}`, 'error');
-        setStatus(AppStatus.ERROR);
-    } finally {
-        isProcessingRef.current = false;
-        if (abortControllerRef.current === controller) {
-            abortControllerRef.current = null;
-        }
+    if ((prevStatus === AppStatus.COMPLETED || Math.floor(res.progress) >= 100) && currentFile) {
+      await rebuildEpub(bookSession.getChapters(), config, currentFile.name);
+    } else {
+      bookSession.setStatus(prevStatus !== AppStatus.COMPLETED ? AppStatus.IDLE : prevStatus);
     }
   };
 
   const saveSessionState = async (currentStatus: AppStatus, progressOverride?: number) => {
-      if (!currentFile) return;
-      lastSavedConfigJsonRef.current = JSON.stringify(config);
-      await persistenceService.current.saveSession({
-          status: currentStatus,
-          config,
-          progress: progressOverride ?? progressRef.current,
-          fileName: currentFile.name,
-          coverPath: coverPathRef.current,
-          lastUpdated: Date.now(),
-          opfPath: opfPathRef.current,
-          opfDir: opfDirRef.current,
-          cssFiles: cssFilesRef.current,
-          cssContents: cssContentsRef.current,
-          bookStyleRoles: bookStyleRolesRef.current,
-          bookStyleRolesAiDone: bookStyleRolesAiDoneRef.current,
-          tokenStats: tokenStatsRef.current
-      });
-  };
-
-  const syncGlossaryChangesToChapters = async (
-    changes: TermChange[],
-    options?: { caseInsensitive?: boolean }
-  ) => {
-    if (changes.length === 0) return 0;
-
-    let totalReplaced = 0;
-    let chaptersAffected = 0;
-    const updatedChapters = [...chaptersRef.current];
-
-    for (let i = 0; i < updatedChapters.length; i++) {
-      const ch = updatedChapters[i];
-      if (!ch.translatedMarkdown) continue;
-
-      let chapterChanged = false;
-      let chapterCount = 0;
-
-      for (const change of changes) {
-        const res = safeReplaceKeyword(ch.translatedMarkdown, change.oldTarget, change.newTarget, options);
-        if (res.count > 0) {
-          ch.translatedMarkdown = res.replacedText;
-          chapterCount += res.count;
-          chapterChanged = true;
-        }
-
-        if (ch.proofreadMarkdown) {
-          const pRes = safeReplaceKeyword(ch.proofreadMarkdown, change.oldTarget, change.newTarget, options);
-          if (pRes.count > 0) {
-            ch.proofreadMarkdown = pRes.replacedText;
-            chapterChanged = true;
-          }
-        }
-
-        if (ch.translatedChunks && ch.translatedChunks.length > 0) {
-          ch.translatedChunks = ch.translatedChunks.map(chunk => {
-            if (!chunk) return chunk;
-            const cRes = safeReplaceKeyword(chunk, change.oldTarget, change.newTarget, options);
-            return cRes.replacedText;
-          });
-        }
-
-        if (ch.proofreadChunks && ch.proofreadChunks.length > 0) {
-          ch.proofreadChunks = ch.proofreadChunks.map(chunk => {
-            if (!chunk) return chunk;
-            const pRes = safeReplaceKeyword(chunk, change.oldTarget, change.newTarget, options);
-            return pRes.replacedText;
-          });
-        }
-
-        if (ch.translatedFootnotes) {
-          for (const fnKey of Object.keys(ch.translatedFootnotes)) {
-            const raw = ch.translatedFootnotes[fnKey];
-            if (raw) {
-              const fnRes = safeReplaceKeyword(raw, change.oldTarget, change.newTarget, options);
-              if (fnRes.count > 0) {
-                ch.translatedFootnotes[fnKey] = fnRes.replacedText;
-                chapterChanged = true;
-              }
-            }
-          }
-        }
-      }
-
-      if (chapterChanged) {
-        chaptersAffected++;
-        totalReplaced += chapterCount;
-        await persistenceService.current.updateChapter(ch);
-      }
-    }
-
-    if (chaptersAffected > 0) {
-      chaptersRef.current = updatedChapters;
-      setChapters([...updatedChapters]);
-      footnotePoolRef.current.restoreFromChapters(updatedChapters);
-      if (status === AppStatus.COMPLETED) {
-        revokeDownloadUrl();
-        setDownloadUrl(null);
-        addLog("术语已更新至章节内容，点击「下载电子书」可导出最新版本。", "info");
-      }
-    }
-
-    return totalReplaced;
+    if (!currentFile) return;
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    bookSession.setBookMetadata({ fileName: currentFile.name });
+    lastSavedConfigJsonRef.current = JSON.stringify(config);
+    await bookSession.saveSessionState(currentStatus, progressOverride);
   };
 
   const handleUpdateGlossary = async (newText: string) => {
-    const newEntries = orderGlossaryEntriesCoreFirst(
-      hydrateGlossaryTiers(parseGlossaryEntries(newText), savedGlossaryEntriesRef.current)
-    );
-    const changes = detectGlossaryChanges(
-      glossaryEntriesToRecord(savedGlossaryEntriesRef.current),
-      glossaryEntriesToRecord(newEntries)
-    );
-    await persistenceService.current.replaceGlossary(newEntries);
-    const updated = await persistenceService.current.loadGlossaryEntries();
-    setGlossaryEntries(updated);
-    updateLiveGlossary(glossaryEntriesToOutputStr(updated));
-    savedGlossaryEntriesRef.current = updated.map(e => ({ ...e }));
-
-    if (changes.length > 0) {
-      const replacedCount = await syncGlossaryChangesToChapters(changes);
-      const changeSummaries = changes.map(c => `「${c.oldTarget}」→「${c.newTarget}」`).join('、');
-      addLog(`[术语联动] 纯文本术语库已保存，并联动替换已译章节：${changeSummaries}（共更新 ${replacedCount} 处）。`, "success");
-    } else {
-      addLog("全书术语库已手动更新。", "success");
-    }
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    await bookSession.saveGlossaryFromText(newText);
   };
 
   const commitTermKeyRename = (oldKey: string, rawNewKey: string) => {
@@ -1574,7 +885,7 @@ const App: React.FC = () => {
       { origKey: oldKey, draft: rawNewKey }
     );
     if (conflictKey) {
-      addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, "error");
+      addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, 'error');
       return;
     }
     if (nextEntries === glossaryEntries) return;
@@ -1594,7 +905,7 @@ const App: React.FC = () => {
     } else {
       const { entries: resolved, conflictKey } = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
       if (conflictKey) {
-        addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, "error");
+        addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, 'error');
       }
       const ordered = orderGlossaryEntriesCoreFirst(resolved);
       setEditingTermKey(null);
@@ -1608,29 +919,29 @@ const App: React.FC = () => {
     if (editingTermKey?.origKey === key) {
       setEditingTermKey(null);
     }
-    const nextEntries = glossaryEntries.filter(e => e.key !== key);
+    const nextEntries = glossaryEntries.filter((e) => e.key !== key);
     setGlossaryEntries(nextEntries);
     updateLiveGlossary(glossaryEntriesToOutputStr(nextEntries));
   };
 
   const handleAddTerm = () => {
-     const existingKeys = new Set(glossaryEntries.map(e => e.key));
-     let index = glossaryEntries.length + 1;
-     let newKey = `新词条_${index}`;
-     while (existingKeys.has(newKey)) {
-       index++;
-       newKey = `新词条_${index}`;
-     }
-     const nextEntries = orderGlossaryEntriesCoreFirst([
-       ...glossaryEntries,
-       { key: newKey, value: "", tier: 'core' }
-     ]);
-     setGlossaryEntries(nextEntries);
-     updateLiveGlossary(glossaryEntriesToOutputStr(nextEntries));
+    const existingKeys = new Set(glossaryEntries.map((e) => e.key));
+    let index = glossaryEntries.length + 1;
+    let newKey = `新词条_${index}`;
+    while (existingKeys.has(newKey)) {
+      index++;
+      newKey = `新词条_${index}`;
+    }
+    const nextEntries = orderGlossaryEntriesCoreFirst([
+      ...glossaryEntries,
+      { key: newKey, value: '', tier: 'core' }
+    ]);
+    setGlossaryEntries(nextEntries);
+    updateLiveGlossary(glossaryEntriesToOutputStr(nextEntries));
   };
 
   const handleUpdateTermTarget = (key: string, newTarget: string) => {
-    const nextEntries = glossaryEntries.map(e =>
+    const nextEntries = glossaryEntries.map((e) =>
       e.key === key ? { ...e, value: newTarget } : e
     );
     setGlossaryEntries(nextEntries);
@@ -1640,26 +951,13 @@ const App: React.FC = () => {
   const handleSaveGlossaryMap = async () => {
     const { entries: resolved, conflictKey } = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
     if (conflictKey) {
-      addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, "error");
+      addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, 'error');
     }
     setEditingTermKey(null);
     const cleanEntries = buildCleanedGlossaryEntries(resolved);
-    const changes = detectGlossaryChanges(
-      glossaryEntriesToRecord(savedGlossaryEntriesRef.current),
-      glossaryEntriesToRecord(cleanEntries)
-    );
-    await persistenceService.current.replaceGlossary(cleanEntries);
-    setGlossaryEntries(cleanEntries);
-    updateLiveGlossary(glossaryEntriesToOutputStr(cleanEntries));
-    savedGlossaryEntriesRef.current = cleanEntries.map(e => ({ ...e }));
-
-    if (changes.length > 0) {
-      const replacedCount = await syncGlossaryChangesToChapters(changes);
-      const changeSummaries = changes.map(c => `「${c.oldTarget}」→「${c.newTarget}」`).join('、');
-      addLog(`[术语联动] 已保存术语库，并联动替换已译章节：${changeSummaries}（共更新 ${replacedCount} 处）。`, "success");
-    } else {
-      addLog("全书术语库已保存。", "success");
-    }
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    await bookSession.saveGlossaryEntries(cleanEntries);
   };
 
   const handleManualSyncGlossary = async () => {
@@ -1669,118 +967,30 @@ const App: React.FC = () => {
     } else {
       const { entries: resolved, conflictKey } = resolvePendingTermKeyRename(glossaryEntries, editingTermKey);
       if (conflictKey) {
-        addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, "error");
+        addLog(`术语「${conflictKey}」已存在，已取消覆盖。`, 'error');
       }
       setEditingTermKey(null);
       cleanEntries = buildCleanedGlossaryEntries(resolved);
     }
-    const changes = detectGlossaryChanges(
-      glossaryEntriesToRecord(savedGlossaryEntriesRef.current),
-      glossaryEntriesToRecord(cleanEntries)
-    );
-    if (changes.length === 0) {
-      addLog("[术语联动] 当前术语表未检测到新旧译法变更。如需按最新术语重写上下文，可在章节列表中点击「重新翻译」。", "info");
-      return;
-    }
-    await persistenceService.current.replaceGlossary(cleanEntries);
-    setGlossaryEntries(cleanEntries);
-    updateLiveGlossary(glossaryEntriesToOutputStr(cleanEntries));
-    savedGlossaryEntriesRef.current = cleanEntries.map(e => ({ ...e }));
-    const count = await syncGlossaryChangesToChapters(changes);
-    addLog(`[术语联动] 手动触发联动完成，共更新已译章节 ${count} 处。`, "success");
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    await bookSession.manualSyncGlossary(cleanEntries);
   };
 
   const toggleChapterSkip = async (index: number) => {
-    const target = chaptersRef.current[index];
-    if (!target || isFootnoteSourceChapter(target)) return;
-
-    const updatedChapters = [...chaptersRef.current];
-    const nextSkippable = !isChapterEffectivelySkippable(target, config.smartSkip);
-    updatedChapters[index] = {
-      ...target,
-      isSkippable: nextSkippable,
-      isReference: false,
-      classification: {
-        category: target.classification?.category || (nextSkippable ? 'front_matter' : 'content'),
-        disposition: nextSkippable ? 'skip' : 'translate',
-        confidence: target.classification?.confidence ?? 1,
-        reason: target.classification?.reason || '用户手动设置',
-        stage: 'user_override',
-        isSystemProtected: target.classification?.isSystemProtected
-      }
-    };
-    chaptersRef.current = updatedChapters;
-    setChapters(updatedChapters);
-
-    const doneCount = updatedChapters.filter(
-      (c) => isChapterNonTranslatable(c, config.smartSkip) || Boolean(c.translatedMarkdown)
-    ).length;
-    updateProgress(updatedChapters.length > 0 ? Math.min(100, (doneCount / updatedChapters.length) * 100) : 0);
-
-    await persistenceService.current.updateChapter(updatedChapters[index]);
-    addLog(`Chapter "${updatedChapters[index].title}" marked as ${nextSkippable ? 'Skipped (Excluded from EPUB)' : 'Included'}.`, 'info');
-    
-    if (status === AppStatus.COMPLETED) {
-      revokeDownloadUrl();
-      setDownloadUrl(null);
-      addLog("章节跳过状态已更新，点击「下载电子书」可导出最新版本。", "info");
-    }
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    await bookSession.toggleChapterSkip(index);
   };
 
   const toggleChapterReference = async (index: number) => {
-    const target = chaptersRef.current[index];
-    if (!target || isFootnoteSourceChapter(target)) return;
-
-    const updatedChapters = [...chaptersRef.current];
-    const nextReference = !isChapterEffectivelyReference(target, config.smartSkip);
-    updatedChapters[index] = {
-      ...target,
-      isReference: nextReference,
-      isSkippable: false,
-      ...(nextReference
-        ? {
-            translatedMarkdown: undefined,
-            proofreadMarkdown: undefined,
-            translatedChunks: undefined,
-            proofreadChunks: undefined,
-            fallbackChunks: undefined,
-            fallbackProofreadChunks: undefined,
-            translatedFootnotes: undefined
-          }
-        : {}),
-      classification: {
-        category: target.classification?.category || (nextReference ? 'back_matter' : 'content'),
-        disposition: nextReference ? 'keep_original' : 'translate',
-        confidence: target.classification?.confidence ?? 1,
-        reason: target.classification?.reason || '用户手动设置',
-        stage: 'user_override',
-        isSystemProtected: target.classification?.isSystemProtected
-      }
-    };
-    chaptersRef.current = updatedChapters;
-    setChapters(updatedChapters);
-
-    const doneCount = updatedChapters.filter(
-      (c) => isChapterNonTranslatable(c, config.smartSkip) || Boolean(c.translatedMarkdown)
-    ).length;
-    updateProgress(updatedChapters.length > 0 ? Math.min(100, (doneCount / updatedChapters.length) * 100) : 0);
-
-    await persistenceService.current.updateChapter(updatedChapters[index]);
-    addLog(`Chapter "${updatedChapters[index].title}" marked as ${nextReference ? 'Reference (Keep original, no translation)' : 'To Translate'}.`, 'info');
-
-    if (status === AppStatus.COMPLETED) {
-      revokeDownloadUrl();
-      setDownloadUrl(null);
-      addLog("章节参考状态已更新，点击「下载电子书」可导出最新版本。", "info");
-    }
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    await bookSession.toggleChapterReference(index);
   };
 
   const handlePause = () => {
-    if (status === AppStatus.TRANSLATING || status === AppStatus.PARSING || isProcessingRef.current) {
-        isPauseRequested.current = true;
-        abortControllerRef.current?.abort();
-        addLog("Pause requested. Stopping active request and saving progress...", "info");
-    }
+    getSession().requestPause();
   };
 
   const triggerFileDownload = (blob: Blob, downloadFileName: string) => {
@@ -1802,12 +1012,11 @@ const App: React.FC = () => {
           if (document.body.contains(a)) {
             document.body.removeChild(a);
           }
-        } catch {
-        }
+        } catch {}
       }, 10000);
       return { success: true, url };
     } catch (err) {
-      console.error("Failed to trigger file download via anchor:", err);
+      console.error('Failed to trigger file download via anchor:', err);
       return { success: false, url: '' };
     }
   };
@@ -1815,12 +1024,13 @@ const App: React.FC = () => {
   const handleMissingZipFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (chaptersRef.current.length === 0) {
+    const bookSession = getSession();
+    if (bookSession.getChapters().length === 0) {
       await handleFileSelect(file);
       return;
     }
     try {
-      addLog("正在恢复原始 EPUB 缓存...", "process");
+      addLog('正在恢复原始 EPUB 缓存...', 'process');
       setExportNotification({
         type: 'process',
         message: '正在恢复原始 EPUB 缓存并继续导出...'
@@ -1829,15 +1039,18 @@ const App: React.FC = () => {
       await persistenceService.current.saveOriginalZip(arrayBuffer);
 
       const parsed = await epubService.current.parseEpub(file);
-      opfPathRef.current = parsed.opfPath;
-      opfDirRef.current = parsed.opfDir;
-      cssFilesRef.current = parsed.cssFiles;
-      cssContentsRef.current = parsed.cssContents || [];
+      bookSession.setBookMetadata({
+        fileName: file.name,
+        opfPath: parsed.opfPath,
+        opfDir: parsed.opfDir,
+        cssFiles: parsed.cssFiles,
+        cssContents: parsed.cssContents || []
+      });
       setBookCssTexts(parsed.cssContents || []);
 
       setCurrentFile(file);
       setIsMissingZip(false);
-      addLog("原始 EPUB 缓存恢复成功，正在自动执行导出...", "success");
+      addLog('原始 EPUB 缓存恢复成功，正在自动执行导出...', 'success');
 
       const pending = pendingExportRef.current;
       pendingExportRef.current = null;
@@ -1847,8 +1060,8 @@ const App: React.FC = () => {
         await handleDownloadAllZip();
       }
     } catch (err: any) {
-      console.error("Failed to restore zip:", err);
-      addLog(`恢复 EPUB 缓存失败：${err.message}`, "error");
+      console.error('Failed to restore zip:', err);
+      addLog(`恢复 EPUB 缓存失败：${err.message}`, 'error');
       setExportNotification({
         type: 'error',
         message: `恢复 EPUB 缓存失败：${err.message}`
@@ -1859,153 +1072,88 @@ const App: React.FC = () => {
   };
 
   const rebuildEpub = async (chaptersList: Chapter[], sessionConfig: AppConfig, fileName: string) => {
-    setStatus(AppStatus.PACKAGING);
-    addLog(`Recompiling EPUB...`, "process");
+    const bookSession = getSession();
+    bookSession.setStatus(AppStatus.PACKAGING);
+    addLog('Recompiling EPUB...', 'process');
     setExportNotification({
       type: 'process',
       message: '正在编译并生成 EPUB 电子书...'
     });
-    
+
     try {
-        const ctx = await prepareEpubExportContext(
-          { kind: 'single', mode: 'none', wereadMode: true },
-          { chaptersList, sessionConfig, fileName }
-        );
-        const blob = await epubService.current.generateEpubFromBuffer(
-          ctx.chaptersToPack,
-          ctx.zipBuffer,
-          ctx.opfPath,
-          ctx.opfDir,
-          ctx.cssFiles,
-          ctx.baseName,
-          'Chinese (Simplified)',
-          undefined,
-          ctx.excludeFileNames,
-          'none',
-          true,
-          bookStyleRolesRef.current
-        );
-        
-        const downloadFileName = `${ctx.baseName}【TransLit-微信专版】.epub`;
-        const { success: triggered, url } = triggerFileDownload(blob, downloadFileName);
-        setStatus(AppStatus.COMPLETED);
-        addLog(`EPUB 导出成功：${downloadFileName}`, "success");
-        if (triggered) {
-          setExportNotification({
-            type: 'success',
-            message: `《${downloadFileName}》导出成功，浏览器已发起下载！`,
-            downloadUrl: url,
-            fileName: downloadFileName
-          });
-        }
-        await saveSessionState(AppStatus.COMPLETED);
-    } catch (e: any) {
-        addLog(`Packaging failed: ${e instanceof Error ? e.message : 'Unknown error'}`, "error");
-        setStatus(AppStatus.ERROR);
+      const ctx = await prepareEpubExportContext(
+        { kind: 'single', mode: 'none', wereadMode: true },
+        { chaptersList, sessionConfig, fileName }
+      );
+      const blob = await epubService.current.generateEpubFromBuffer(
+        ctx.chaptersToPack,
+        ctx.zipBuffer,
+        ctx.opfPath,
+        ctx.opfDir,
+        ctx.cssFiles,
+        ctx.baseName,
+        'Chinese (Simplified)',
+        undefined,
+        ctx.excludeFileNames,
+        'none',
+        true,
+        bookSession.getBookMetadata().bookStyleRoles
+      );
+
+      const downloadFileName = `${ctx.baseName}【TransLit-微信专版】.epub`;
+      const { success: triggered, url } = triggerFileDownload(blob, downloadFileName);
+      bookSession.setStatus(AppStatus.COMPLETED);
+      addLog(`EPUB 导出成功：${downloadFileName}`, 'success');
+      if (triggered) {
         setExportNotification({
-          type: 'error',
-          message: `导出失败：${e?.message || '未知错误'}`
+          type: 'success',
+          message: `《${downloadFileName}》导出成功，浏览器已发起下载！`,
+          downloadUrl: url,
+          fileName: downloadFileName
         });
+      }
+      await saveSessionState(AppStatus.COMPLETED);
+    } catch (e: any) {
+      addLog(`Packaging failed: ${e instanceof Error ? e.message : 'Unknown error'}`, 'error');
+      bookSession.setStatus(AppStatus.ERROR);
+      setExportNotification({
+        type: 'error',
+        message: `导出失败：${e?.message || '未知错误'}`
+      });
     }
   };
-
-  const EXPORT_VARIANTS: Array<{
-    mode: BilingualMode;
-    wereadMode: boolean;
-    label: string;
-    editionLabel: string;
-    suffix: string;
-  }> = [
-    { mode: 'none', wereadMode: true, label: '纯译文版', editionLabel: '微信读书专版', suffix: '【TransLit-微信专版】' },
-    { mode: 'source_first', wereadMode: true, label: '双语对照·原文在前', editionLabel: '微信读书专版', suffix: '【TransLit-双语-原文在前-微信专版】' },
-    { mode: 'target_first', wereadMode: true, label: '双语对照·译文在前', editionLabel: '微信读书专版', suffix: '【TransLit-双语-译文在前-微信专版】' },
-    { mode: 'none', wereadMode: false, label: '纯译文版', editionLabel: '通用电子版', suffix: '【TransLit-通用电子版】' },
-    { mode: 'source_first', wereadMode: false, label: '双语对照·原文在前', editionLabel: '通用电子版', suffix: '【TransLit-双语-原文在前】' },
-    { mode: 'target_first', wereadMode: false, label: '双语对照·译文在前', editionLabel: '通用电子版', suffix: '【TransLit-双语-译文在前】' },
-  ];
 
   const prepareEpubExportContext = async (
     pendingAction: { kind: 'all' } | { kind: 'single'; mode: BilingualMode; wereadMode: boolean },
     overrides?: { chaptersList?: Chapter[]; sessionConfig?: AppConfig; fileName?: string }
   ) => {
-    const activeChapters = overrides?.chaptersList ?? chaptersRef.current;
-    const activeConfig = overrides?.sessionConfig ?? config;
-
-    const chaptersToPack = activeChapters
-      .filter(c => !isChapterEffectivelySkippable(c, activeConfig.smartSkip))
-      .map(c => {
-        const effRef = isChapterEffectivelyReference(c, activeConfig.smartSkip);
-        return effRef
-          ? { ...c, isReference: true, translatedMarkdown: undefined, proofreadMarkdown: undefined, translatedFootnotes: undefined }
-          : { ...c, isReference: false };
-      });
-    if (chaptersToPack.length === 0) {
-      throw new Error("没有可导出的章节内容。");
-    }
-
-    const excludeFileNames = activeChapters
-      .filter(c => isChapterEffectivelySkippable(c, activeConfig.smartSkip))
-      .map(c => c.fileName);
-
-    let zipBuffer = await persistenceService.current.loadOriginalZip();
-    if (!zipBuffer && currentFile && typeof (currentFile as any).arrayBuffer === 'function') {
-      zipBuffer = await (currentFile as any).arrayBuffer();
-      await persistenceService.current.saveOriginalZip(zipBuffer);
-    }
-
-    if (!zipBuffer) {
-      pendingExportRef.current = pendingAction;
-      setIsMissingZip(true);
-      if (missingZipInputRef.current) {
-        missingZipInputRef.current.click();
-      }
-      throw new Error("当前为恢复的历史翻译进度。打包 EPUB 需要提供一次原始文件以保留原书排版与图片，已为您打开文件选择器。");
-    }
-
-    if (opfPathRef.current == null || opfDirRef.current == null) {
-      const tempZip = await new JSZip().loadAsync(zipBuffer);
-      const containerFile = tempZip.file("META-INF/container.xml");
-      if (containerFile) {
-        const containerXml = await containerFile.async("string");
-        const rootfileMatch = containerXml.match(/full-path="([^"]+)"/);
-        if (rootfileMatch) {
-          opfPathRef.current = rootfileMatch[1];
-          const lastSlash = rootfileMatch[1].lastIndexOf('/');
-          opfDirRef.current = lastSlash >= 0 ? rootfileMatch[1].substring(0, lastSlash + 1) : '';
-          const opfFile = tempZip.file(opfPathRef.current);
-          if (opfFile) {
-            const opfContent = await opfFile.async("string");
-            const cssMatches = [...opfContent.matchAll(/href="([^"]+\.css)"/g)];
-            cssFilesRef.current = cssMatches.map(m => opfDirRef.current + m[1]);
-          }
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    const ctx = await bookSession.prepareEpubExportContext({
+      chaptersList: overrides?.chaptersList,
+      sessionConfig: overrides?.sessionConfig,
+      fileName: overrides?.fileName || currentFile?.name,
+      fallbackZipProvider:
+        currentFile && typeof (currentFile as any).arrayBuffer === 'function'
+          ? () => (currentFile as any).arrayBuffer()
+          : undefined,
+      onMissingZip: () => {
+        pendingExportRef.current = pendingAction;
+        setIsMissingZip(true);
+        if (missingZipInputRef.current) {
+          missingZipInputRef.current.click();
         }
       }
-    }
-
-    if (opfPathRef.current == null || opfDirRef.current == null) {
-      throw new Error("无法读取 EPUB 结构（缺少 OPF 路径），请重新导入电子书。");
-    }
-
+    });
     setIsMissingZip(false);
-    const fileName = overrides?.fileName || currentFile?.name || 'book';
-    const baseName = fileName.replace(/\.epub$/i, '') || 'translated_book';
-
-    return {
-      chaptersToPack,
-      excludeFileNames,
-      zipBuffer,
-      opfPath: opfPathRef.current,
-      opfDir: opfDirRef.current,
-      cssFiles: cssFilesRef.current || [],
-      baseName,
-    };
+    return ctx;
   };
 
   const handleDownloadAllZip = async () => {
     setIsDownloadDropdownOpen(false);
     setIsPackagingBilingual(true);
 
-    addLog(`正在打包全部 ${EXPORT_VARIANTS.length} 个版本的 EPUB 合集压缩包...`, "process");
+    addLog(`正在打包全部 ${EXPORT_VARIANTS.length} 个版本的 EPUB 合集压缩包...`, 'process');
     setExportNotification({
       type: 'process',
       message: `正在编译并打包全版本合集 (0/${EXPORT_VARIANTS.length})，请稍候...`
@@ -2028,7 +1176,7 @@ const App: React.FC = () => {
           wereadMode: v.wereadMode,
           suffix: v.suffix
         })),
-        bookStyleRolesRef.current
+        getSession().getBookMetadata().bookStyleRoles
       );
 
       setExportNotification({
@@ -2047,7 +1195,7 @@ const App: React.FC = () => {
       const downloadFileName = `${ctx.baseName}【TransLit-全版本合集】.zip`;
       const { success: triggered, url } = triggerFileDownload(zipBlob, downloadFileName);
       if (triggered) {
-        addLog(`合集导出成功：${downloadFileName}`, "success");
+        addLog(`合集导出成功：${downloadFileName}`, 'success');
         setExportNotification({
           type: 'success',
           message: `《${downloadFileName}》导出成功，已包含全部 ${EXPORT_VARIANTS.length} 个版本！`,
@@ -2055,11 +1203,11 @@ const App: React.FC = () => {
           fileName: downloadFileName
         });
       } else {
-        throw new Error("浏览器拦截了自动下载，请允许本页下载文件。");
+        throw new Error('浏览器拦截了自动下载，请允许本页下载文件。');
       }
     } catch (e: any) {
-      console.error("Bundle export error:", e);
-      addLog(`合集导出失败：${e?.message || '未知错误'}`, "error");
+      console.error('Bundle export error:', e);
+      addLog(`合集导出失败：${e?.message || '未知错误'}`, 'error');
       setExportNotification({
         type: 'error',
         message: `导出失败：${e?.message || '未知错误'}`
@@ -2073,8 +1221,8 @@ const App: React.FC = () => {
     setIsDownloadDropdownOpen(false);
     setIsPackagingBilingual(true);
 
-    const variant = EXPORT_VARIANTS.find(v => v.mode === mode && v.wereadMode === wereadMode) || EXPORT_VARIANTS[0];
-    addLog(`正在编译并导出 EPUB (${variant.editionLabel}·${variant.label})...`, "process");
+    const variant = EXPORT_VARIANTS.find((v) => v.mode === mode && v.wereadMode === wereadMode) || EXPORT_VARIANTS[0];
+    addLog(`正在编译并导出 EPUB (${variant.editionLabel}·${variant.label})...`, 'process');
     setExportNotification({
       type: 'process',
       message: `正在编译并导出《${variant.editionLabel}·${variant.label}》，请稍候...`
@@ -2094,14 +1242,14 @@ const App: React.FC = () => {
         ctx.excludeFileNames,
         mode,
         wereadMode,
-        bookStyleRolesRef.current
+        getSession().getBookMetadata().bookStyleRoles
       );
 
       const downloadFileName = `${ctx.baseName}${variant.suffix}.epub`;
 
       const { success: triggered, url } = triggerFileDownload(blob, downloadFileName);
       if (triggered) {
-        addLog(`导出成功：${downloadFileName}`, "success");
+        addLog(`导出成功：${downloadFileName}`, 'success');
         setExportNotification({
           type: 'success',
           message: `《${downloadFileName}》导出成功，浏览器已发起下载！`,
@@ -2109,11 +1257,11 @@ const App: React.FC = () => {
           fileName: downloadFileName
         });
       } else {
-        throw new Error("浏览器拦截了自动下载，请允许本页下载文件。");
+        throw new Error('浏览器拦截了自动下载，请允许本页下载文件。');
       }
     } catch (e: any) {
-      console.error("Export error:", e);
-      addLog(`导出失败：${e?.message || '未知错误'}`, "error");
+      console.error('Export error:', e);
+      addLog(`导出失败：${e?.message || '未知错误'}`, 'error');
       setExportNotification({
         type: 'error',
         message: `导出失败：${e?.message || '未知错误'}`
@@ -2124,283 +1272,134 @@ const App: React.FC = () => {
   };
 
   const startProcessing = async (mode: 'normal' | 'retry' = 'normal') => {
-    if (isProcessingRef.current) return;
-    if (!currentFile && !chaptersRef.current.length) return;
-
-    isProcessingRef.current = true;
-    isPauseRequested.current = false;
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    setStatus(
-      chaptersRef.current.length === 0 && currentFile
-        ? AppStatus.PARSING
-        : AppStatus.TRANSLATING
-    );
+    const bookSession = getSession();
+    bookSession.setConfig(config);
+    if (bookSession.isBusy()) return;
+    if (!currentFile && !bookSession.getChapters().length) return;
 
     try {
-      const aiService = new AiService(config, recordTokenUsage, controller.signal);
-      
-      if (chaptersRef.current.length === 0 && currentFile) {
-        setStatus(AppStatus.PARSING);
-        addLog("Parsing EPUB and converting XHTML to Markdown...", "process");
-        const { 
-            chapters: extractedChapters, 
-            images, 
-            coverPath,
-            opfPath,
-            opfDir,
-            cssFiles,
-            cssContents
+      if (bookSession.getChapters().length === 0 && currentFile) {
+        bookSession.setStatus(AppStatus.PARSING);
+        addLog('Parsing EPUB and converting XHTML to Markdown...', 'process');
+        const {
+          chapters: extractedChapters,
+          images,
+          coverPath,
+          opfPath,
+          opfDir,
+          cssFiles,
+          cssContents
         } = await epubService.current.parseEpub(currentFile);
-        
-        opfPathRef.current = opfPath;
-        opfDirRef.current = opfDir;
-        cssFilesRef.current = cssFiles;
-        cssContentsRef.current = cssContents || [];
+
         setBookCssTexts(cssContents || []);
 
-        try {
-            const arrayBuffer = await currentFile.arrayBuffer();
-            await persistenceService.current.saveOriginalZip(arrayBuffer);
-        } catch (zipError) {
-            console.error("Failed to save original ZIP in startProcessing:", zipError);
-        }
+        const originalZip = await currentFile.arrayBuffer().catch((zipError) => {
+          console.error('Failed to save original ZIP in startProcessing:', zipError);
+          return undefined;
+        });
+        await bookSession.hydrateBook({
+          fileName: currentFile.name,
+          chapters: extractedChapters,
+          coverPath,
+          opfPath,
+          opfDir,
+          cssFiles,
+          cssContents: cssContents || [],
+          originalZip,
+          images,
+          persist: true
+        });
+        await bookSession.saveSessionState(AppStatus.PARSING, 0);
 
-        chaptersRef.current = extractedChapters;
-        setChapters(extractedChapters); // Sync state
-        coverPathRef.current = coverPath;
-
-        await persistenceService.current.saveChapters(extractedChapters);
-        await persistenceService.current.saveImages(images);
-        
-        const fallbackSession: SessionState = {
-            status: AppStatus.PARSING,
-            config,
-            progress: 0,
-            fileName: currentFile.name,
-            coverPath: coverPath,
-            lastUpdated: Date.now(),
-            opfPath,
-            opfDir,
-            cssFiles,
-            cssContents: cssContents || []
-        };
-        await persistenceService.current.saveSession(fallbackSession);
-
-        addLog(`Extracted ${extractedChapters.length} chapters and ${Object.keys(images).length} images.`, "success");
+        addLog(`Extracted ${extractedChapters.length} chapters and ${Object.keys(images).length} images.`, 'success');
         if (coverPath) {
-            addLog(`Cover image detected.`, 'info');
+          addLog('Cover image detected.', 'info');
         }
       }
 
-      const effectiveSystemInstruction = buildEffectiveSystemInstruction(config);
-        
-      const modelDisplay = config.enableProofreading ? `${config.modelName} (Two-Step)` : config.modelName;
-      addLog(`Starting translation using ${modelDisplay}...`, "info");
-      
-      let chaptersTranslatedCount = 0;
-      
-      if (config.smartSkip) {
-        addLog("Smart Skip enabled: Title pages, Copyright, TOC will be REMOVED. References will be KEPT (untranslated).", "info");
-      }
-
-      let runningGlossary = "";
-      const initialGlossaryEntries = await persistenceService.current.loadGlossaryEntries();
-      savedGlossaryEntriesRef.current = initialGlossaryEntries.map(e => ({ ...e }));
-      setGlossaryEntries(initialGlossaryEntries);
-      runningGlossary = glossaryEntriesToOutputStr(initialGlossaryEntries);
-      updateLiveGlossary(runningGlossary);
-
-      isPauseRequested.current = false; // Reset pause flag
-      driftFixesRef.current = [];
-      footnotePoolRef.current.restoreFromChapters(chaptersRef.current);
-      setStatus(AppStatus.TRANSLATING);
-
-      if (!bookStyleRolesAiDoneRef.current) {
-        if (config.apiKey && config.baseUrl) {
-          addLog("正在使用大模型识别全书 CSS 排版语义（1-Shot）...", "process");
-        }
-        await runBookStyleClassification(
-          chaptersRef.current,
-          cssContentsRef.current,
-          config,
-          { allowAi: true }
-        ).catch(() => {});
-        if (isPauseRequested.current) {
-          addLog("Process paused by user.", "info");
-          setStatus(AppStatus.PAUSED);
-          await saveSessionState(AppStatus.PAUSED);
-          return;
-        }
-      }
-
-      const precomputedBookChunks = buildPrecomputedBookChunks(
-        chaptersRef.current,
-        aiService,
-        config.enableProofreading
-      );
-
-      for (let i = 0; i < chaptersRef.current.length; i++) {
-        if (isPauseRequested.current) {
-            addLog("Process paused by user.", "info");
-            setStatus(AppStatus.PAUSED);
-            await saveSessionState(AppStatus.PAUSED);
-            return;
-        }
-
-        const currentChapter = chaptersRef.current[i];
-        if (isChapterEffectivelySkippable(currentChapter, config.smartSkip)) {
-            continue;
-        }
-
-        let chapterFallbacks: number[] = [];
-        if (mode === 'retry') {
-            chapterFallbacks = [...(currentChapter.fallbackChunks || [])];
-            if (config.enableProofreading && currentChapter.fallbackProofreadChunks) {
-                currentChapter.fallbackProofreadChunks.forEach(idx => {
-                    if (!chapterFallbacks.includes(idx)) chapterFallbacks.push(idx);
-                });
+      const result = await bookSession.translateBook({
+        mode,
+        beforeLoop: async () => {
+          if (!bookSession.getBookMetadata().bookStyleRolesAiDone) {
+            if (config.apiKey && config.baseUrl) {
+              addLog('正在使用大模型识别全书 CSS 排版语义（1-Shot）...', 'process');
             }
-            chapterFallbacks.sort((a, b) => a - b);
+            await runBookStyleClassification(
+              bookSession.getChapters(),
+              bookSession.getBookMetadata().cssContents,
+              config,
+              { allowAi: true }
+            ).catch(() => {});
+          }
         }
+      });
 
-        runningGlossary = await processChapter(
-          i,
-          aiService,
-          chaptersRef.current,
-          effectiveSystemInstruction,
-          chapterFallbacks,
-          runningGlossary,
-          precomputedBookChunks
-        );
-        chaptersTranslatedCount++;
-        addLog(`Finished Chapter ${i+1}`, "success");
-        
-        const currentTotalSteps = chaptersRef.current.length;
-        const stepsDone = chaptersRef.current.reduce((acc, c) => {
-             if (isChapterNonTranslatable(c, config.smartSkip)) return acc + 1;
-             const tDone = c.translatedMarkdown ? 1 : 0;
-             return acc + tDone;
-        }, 0);
-        
-        const newProgress = Math.min(100, (stepsDone / currentTotalSteps) * 100);
-        updateProgress(newProgress);
-        await saveSessionState(AppStatus.TRANSLATING, newProgress);
+      if (result.paused) {
+        return;
       }
 
       if (currentFile) {
-          updateProgress(100);
-
-          addLog(`----------------------------------------`, "info");
-          addLog(`Translation Completed!`, "success");
-          addLog(`Chapters Processed: ${chaptersTranslatedCount}`, "info");
-          if (driftFixesRef.current.length > 0) {
-              const totalReplaced = driftFixesRef.current.reduce((sum, f) => sum + f.count, 0);
-              addLog(`[术语一致性修复汇总] 共在 ${driftFixesRef.current.length} 项记录、${totalReplaced} 处正文中将新译名统一回旧译名：`, "info");
-              for (const fix of driftFixesRef.current) {
-                  addLog(`  · [${fix.chapterTitle}] ${fix.key}: "${fix.newVal}" → "${fix.oldVal}" (${fix.count} 处)`, "info");
-              }
-          }
-          addLog(`----------------------------------------`, "info");
-          
-          await rebuildEpub(chaptersRef.current, config, currentFile.name);
+        await rebuildEpub(bookSession.getChapters(), config, currentFile.name);
       } else {
-          addLog("Missing file context for packaging.", "error");
-          setStatus(AppStatus.ERROR);
+        addLog('Missing file context for packaging.', 'error');
+        bookSession.setStatus(AppStatus.ERROR);
       }
-
     } catch (error) {
-      if (error instanceof Error && error.message === "PAUSE_SIGNAL") {
-          addLog("Process paused immediately.", "info");
-          setStatus(AppStatus.PAUSED);
-          await saveSessionState(AppStatus.PAUSED);
-          return;
-      }
       console.error(error);
-      setStatus(AppStatus.ERROR);
-      await saveSessionState(AppStatus.ERROR);
-      addLog(`Error: ${error instanceof Error ? error.message : 'Unknown error'}`, "error");
-    } finally {
-      isProcessingRef.current = false;
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
     }
   };
 
   const getActionText = () => {
-      const hasPendingTranslation = chapters.some(c => 
-          c.markdown && c.markdown.trim().length >= 10 && !isChapterNonTranslatable(c, config.smartSkip) && !c.translatedMarkdown
+    const hasPendingTranslation = chapters.some(
+      (c) => c.markdown && c.markdown.trim().length >= 10 && !isChapterNonTranslatable(c, config.smartSkip) && !c.translatedMarkdown
+    );
+    const hasPendingProofread =
+      config.enableProofreading &&
+      chapters.some(
+        (c) =>
+          c.markdown &&
+          c.markdown.trim().length >= 10 &&
+          !isChapterNonTranslatable(c, config.smartSkip) &&
+          c.translatedMarkdown &&
+          !c.proofreadMarkdown
       );
-      const hasPendingProofread = config.enableProofreading && chapters.some(c => 
-          c.markdown && c.markdown.trim().length >= 10 && !isChapterNonTranslatable(c, config.smartSkip) && c.translatedMarkdown && !c.proofreadMarkdown
-      );
-      const hasAnyFallbacks = chapters.some(c => 
-          !isChapterNonTranslatable(c, config.smartSkip) && (
-            (c.fallbackChunks && c.fallbackChunks.length > 0) || 
-            (config.enableProofreading && c.fallbackProofreadChunks && c.fallbackProofreadChunks.length > 0)
-          )
-      );
+    const hasAnyFallbacks = chapters.some(
+      (c) =>
+        !isChapterNonTranslatable(c, config.smartSkip) &&
+        ((c.fallbackChunks && c.fallbackChunks.length > 0) ||
+          (config.enableProofreading && c.fallbackProofreadChunks && c.fallbackProofreadChunks.length > 0))
+    );
 
-      if (status === AppStatus.COMPLETED) {
-          if (hasPendingTranslation) return "继续翻译";
-          if (hasPendingProofread) return "开始润色";
-          if (hasAnyFallbacks) return "重试失败片段";
-          return "重新导出";
-      }
-      
-      if (status === AppStatus.ERROR || status === AppStatus.PAUSED || status === AppStatus.IDLE) {
-          if (hasPendingTranslation) return "继续翻译";
-          if (hasPendingProofread) return "继续润色";
-          if (hasAnyFallbacks) return "重试失败片段";
-          return chapters.length > 0 ? "重新导出" : "开始翻译";
-      }
-      
-      return "开始处理";
+    if (status === AppStatus.COMPLETED) {
+      if (hasPendingTranslation) return '继续翻译';
+      if (hasPendingProofread) return '开始润色';
+      if (hasAnyFallbacks) return '重试失败片段';
+      return '重新导出';
+    }
+
+    if (status === AppStatus.ERROR || status === AppStatus.PAUSED || status === AppStatus.IDLE) {
+      if (hasPendingTranslation) return '继续翻译';
+      if (hasPendingProofread) return '继续润色';
+      if (hasAnyFallbacks) return '重试失败片段';
+      return chapters.length > 0 ? '重新导出' : '开始翻译';
+    }
+
+    return '开始处理';
   };
 
   const handleMainActionClick = () => {
     const text = getActionText();
-    if (text === "重新导出") {
+    if (text === '重新导出') {
       handleDownloadAllZip();
     } else {
-      startProcessing(text.includes("重试") ? "retry" : "normal");
+      startProcessing(text.includes('重试') ? 'retry' : 'normal');
     }
   };
 
   const chapterFallbacksMap = useMemo(() => {
     const map = new Map<string, { detectedFallbacks: number[]; detectedProofreadFallbacks: number[] }>();
     for (const chapter of chapters) {
-      const explicitFallbacks = chapter.fallbackChunks || [];
-      const implicitFallbacks: number[] = [];
-      const shouldSkipHeuristic = isChapterEffectivelyReference(chapter, config.smartSkip);
-
-      if (chapter.translatedMarkdown && chapter.fallbackChunks === undefined && !shouldSkipHeuristic) {
-        const sourceChunks = splitTextIntoChunks(
-          chapter.markdown || '',
-          config.enableProofreading ? 1800 : 3000
-        );
-        if (chapter.translatedChunks && chapter.translatedChunks.length === sourceChunks.length) {
-          chapter.translatedChunks.forEach((chunk, i) => {
-            if (i < sourceChunks.length && chunk && chunk.trim() === sourceChunks[i].trim() && !explicitFallbacks.includes(i)) {
-              implicitFallbacks.push(i);
-            }
-          });
-        }
-        if (implicitFallbacks.length === 0 && explicitFallbacks.length === 0) {
-          sourceChunks.forEach((sChunk, i) => {
-            const trimmed = sChunk.trim();
-            if (trimmed.length > 40 && chapter.translatedMarkdown!.includes(trimmed)) {
-              implicitFallbacks.push(i);
-            }
-          });
-        }
-      }
-
-      map.set(chapter.id, {
-        detectedFallbacks: [...new Set([...explicitFallbacks, ...implicitFallbacks])].sort((a, b) => a - b),
-        detectedProofreadFallbacks: chapter.fallbackProofreadChunks || [],
-      });
+      map.set(chapter.id, detectChapterFallbacks(chapter, config.enableProofreading, config.smartSkip));
     }
     return map;
   }, [chapters, config.enableProofreading, config.smartSkip]);
@@ -2770,6 +1769,30 @@ const App: React.FC = () => {
                         全书术语库 ({glossaryEntries.length})
                     </button>
                 )}
+                <button
+                    onClick={() => setViewMode('audit')}
+                    className={`px-3 py-1.5 rounded-none text-xs font-mono tracking-wider transition-all flex items-center gap-1.5 ${
+                        viewMode === 'audit' ? 'bg-black text-white font-bold' : 'text-neutral-600 hover:text-black'
+                    }`}
+                >
+                    <FileCheck className="w-3.5 h-3.5" />
+                    质量检查
+                    {hasTranslatedContent && (
+                        <span
+                            className={`px-1.5 py-0.2 text-[10px] font-bold ${
+                                qualityAuditSummary.totalIssues === 0
+                                    ? viewMode === 'audit'
+                                        ? 'bg-emerald-500 text-white'
+                                        : 'bg-emerald-100 text-emerald-700'
+                                    : viewMode === 'audit'
+                                    ? 'bg-amber-400 text-black'
+                                    : 'bg-amber-100 text-amber-800'
+                            }`}
+                        >
+                            {qualityAuditSummary.totalIssues}
+                        </span>
+                    )}
+                </button>
              </div>
 
              <div className="flex items-center gap-2">
@@ -2892,7 +1915,7 @@ const App: React.FC = () => {
                                             </span>
                                         </div>
 
-                                        {status === AppStatus.TRANSLATING && activeChapterIndexRef.current === selectedChapterIndex ? (
+                                        {status === AppStatus.TRANSLATING && activeChapterIndex === selectedChapterIndex ? (
                                             <div className="mb-6 p-3 bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-mono flex items-center justify-between animate-pulse">
                                                 <div className="flex items-center gap-2">
                                                     <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
@@ -2954,11 +1977,11 @@ const App: React.FC = () => {
                                                         displayMode={previewDisplayMode}
                                                         bookCssTexts={bookCssTexts}
                                                         bookStyleRoles={bookStyleRoles}
-                                                        opfDir={opfDirRef.current}
+                                                        opfDir={getSession().getBookMetadata().opfDir}
                                                         persistence={persistenceService.current}
                                                         isStreamingCurrentChapter={
                                                             status === AppStatus.TRANSLATING &&
-                                                            activeChapterIndexRef.current === selectedChapterIndex
+                                                            activeChapterIndex === selectedChapterIndex
                                                         }
                                                         forceOriginal={isChapterEffectivelyReference(activeChapter, config.smartSkip)}
                                                     />
@@ -3085,7 +2108,7 @@ const App: React.FC = () => {
                                                                             <ReactMarkdown components={markdownPreviewComponents}>
                                                                                 {formattedTrans}
                                                                             </ReactMarkdown>
-                                                                        ) : status === AppStatus.TRANSLATING && activeChapterIndexRef.current === selectedChapterIndex ? (
+                                                                        ) : status === AppStatus.TRANSLATING && activeChapterIndex === selectedChapterIndex ? (
                                                                             <span className="text-emerald-700 text-xs font-mono animate-pulse">正在流式翻译本段...</span>
                                                                         ) : (
                                                                             <span className="text-neutral-400 text-xs font-mono">（等待翻译...）</span>
@@ -3320,7 +2343,7 @@ const App: React.FC = () => {
                                                             chapter.fallbackProofreadChunks = detectedProofreadFallbacks;
                                                             const sourceChunks = splitTextIntoChunks(
                                                                 chapter.markdown || '',
-                                                                config.enableProofreading ? 1800 : 3000
+                                                                resolveTranslationChunkLength(config.enableProofreading)
                                                             );
                                                             if (!chapter.translatedChunks || chapter.translatedChunks.length !== sourceChunks.length) {
                                                                 chapter.translatedChunks = new Array(sourceChunks.length).fill(null);
@@ -3367,6 +2390,37 @@ const App: React.FC = () => {
                     }
                 </div>
                 )
+            ) : viewMode === 'audit' ? (
+                <QualityAuditPanel
+                    summary={qualityAuditSummary}
+                    hasTranslatedContent={hasTranslatedContent}
+                    isBusy={isWorking}
+                    ignoredTermCount={ignoredAuditTerms.length}
+                    ignoredIssueCount={ignoredAuditIssueIds.length}
+                    onCleanAllProtocolTags={handleCleanAllProtocolTags}
+                    onCleanSingleProtocolTag={handleCleanSingleProtocolTag}
+                    onRetranslateIssue={handleRetranslateAuditIssue}
+                    onRetranslateAllIssues={handleRetranslateAllAuditIssues}
+                    onSaveManualEdit={handleSaveAuditManualEdit}
+                    onIgnoreIssue={(issue) =>
+                        setIgnoredAuditIssueIds((prev) =>
+                            prev.includes(issue.id) ? prev : [...prev, issue.id]
+                        )
+                    }
+                    onIgnoreTerm={(term) => {
+                        const lower = term.trim().toLowerCase();
+                        if (!lower) return;
+                        setIgnoredAuditTerms((prev) => (prev.includes(lower) ? prev : [...prev, lower]));
+                    }}
+                    onResetIgnores={() => {
+                        setIgnoredAuditTerms([]);
+                        setIgnoredAuditIssueIds([]);
+                    }}
+                    onJumpToChapter={(chapterIndex) => {
+                        setSelectedChapterIndex(chapterIndex);
+                        setViewMode('preview');
+                    }}
+                />
             ) : (
                 <div className="p-8 h-full flex flex-col bg-neutral-50">
                     <div className="flex items-center justify-between mb-4">
@@ -3725,7 +2779,7 @@ const App: React.FC = () => {
                                 chapter={previewChapter}
                                 displayMode="source"
                                 bookCssTexts={bookCssTexts}
-                                opfDir={opfDirRef.current}
+                                opfDir={getSession().getBookMetadata().opfDir}
                                 persistence={persistenceService.current}
                             />
                         ) : (

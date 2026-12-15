@@ -5,37 +5,20 @@ import {
   buildAdaptiveChineseTypographyCss,
   EPUB3_POPUP_FOOTNOTE_CSS,
   BILINGUAL_EPUB_CSS,
-  HETI_SERIF_FONT_STACK
-} from '../services/epubService';
-import {
-  DomMutationEngine,
-  restoreHeadingPrefixesFromSource,
+  HETI_SERIF_FONT_STACK,
   applyHetiTextTypography,
   parseEpubCssProfiles
+} from '../services/epubTypography';
+import {
+  DomMutationEngine,
+  restoreHeadingPrefixesFromSource
 } from '../services/domMutationEngine';
+import {
+  replaceFootnoteSlotTokens,
+  stripFootnoteWireEnvelopes
+} from '../services/footnotePool';
+import { resolveRelativeEpubHref } from '../utils/domAdapter';
 import { Chapter, BilingualMode, BookStyleRoleMap, FootnoteNode } from '../types';
-
-export const resolveEpubPath = (basePath: string, relativePath: string): string => {
-  if (!relativePath || relativePath.startsWith('http') || relativePath.startsWith('data:')) return relativePath;
-
-  let rel = relativePath.replace(/\\/g, '/');
-  const base = basePath.replace(/\\/g, '/');
-  rel = rel.replace(/^\.\//, '');
-
-  const baseParts = base.split('/').filter(p => p);
-  baseParts.pop(); // remove filename to get directory
-
-  const relParts = rel.split('/').filter(p => p);
-  for (const part of relParts) {
-    if (part === '..') {
-      baseParts.pop();
-    } else if (part !== '.') {
-      baseParts.push(part);
-    }
-  }
-
-  return baseParts.join('/');
-};
 
 export const MarkdownImage: React.FC<{
   src?: string;
@@ -56,7 +39,7 @@ export const MarkdownImage: React.FC<{
 
     const loadImg = async () => {
       try {
-        const fullPath = resolveEpubPath(chapterPath, src);
+        const fullPath = resolveRelativeEpubHref(chapterPath, src).filePath;
         const blob = await persistence.getImage(fullPath);
         if (blob) {
           currentUrl = URL.createObjectURL(blob);
@@ -111,11 +94,7 @@ export const formatMarkdownForPreview = (
 ): string => {
   if (!rawMd) return '';
 
-  let text = rawMd
-    .replace(/(?:\[|【)\s*[\/／]?\s*MAIN_CONTENT\s*(?:\]|】)/gi, '')
-    .replace(/(?:\[|【)\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_TO_TRANSLATE\s*(?:\]|】)|$)/gi, '')
-    .replace(/(?:\[|【)\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)[\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FOOTNOTES_REFERENCE_ONLY\s*(?:\]|】)|$)/gi, '')
-    .replace(/(?:\[|【)\s*FN_DEF[:：][\s\S]*?(?:(?:\[|【)\s*[\/／]\s*FN_DEF\s*(?:\]|】)|$)/gi, '')
+  let text = stripFootnoteWireEnvelopes(rawMd)
     .replace(/<(?:i|em)\b[^>]*>([\s\S]*?)<\/(?:i|em)>/gi, '*$1*')
     .replace(/<(?:b|strong)\b[^>]*>([\s\S]*?)<\/(?:b|strong)>/gi, '**$1**')
     .replace(/<\/?(?:span|small|big|sub|sup)\b[^>]*>/gi, '')
@@ -131,25 +110,20 @@ export const formatMarkdownForPreview = (
   const idMap = new Map<string, number>();
   let nextNum = 1;
 
-  return text.replace(
-    /(?:\{\{TRANSLITFNSLOT:([A-Za-z0-9_-]+)\}\}|__FN_REF_([A-Za-z0-9_-]+)__|\[\^(?:fn-)?([A-Za-z0-9_-]+)\])/g,
-    (_, id1, id2, id3) => {
-      const rawId = (id1 || id2 || id3 || '').trim();
-      const cleanId = rawId.replace(/^fn-/, '');
-      if (!idMap.has(cleanId)) {
-        idMap.set(cleanId, nextNum++);
-      }
-      const num = idMap.get(cleanId);
-      const noteContent =
-        translatedFootnotes[cleanId] ||
-        translatedFootnotes[`fn-${cleanId}`] ||
-        internalizedFootnotes[cleanId]?.plainText ||
-        internalizedFootnotes[`fn-${cleanId}`]?.plainText ||
-        '';
-      const cleanSnippet = noteContent.replace(/["\n\r]+/g, ' ').slice(0, 80);
-      return ` [注${num}](#fn-${cleanId}${cleanSnippet ? ` "${cleanSnippet}"` : ''}) `;
+  return replaceFootnoteSlotTokens(text, (cleanId) => {
+    if (!idMap.has(cleanId)) {
+      idMap.set(cleanId, nextNum++);
     }
-  );
+    const num = idMap.get(cleanId);
+    const noteContent =
+      translatedFootnotes[cleanId] ||
+      translatedFootnotes[`fn-${cleanId}`] ||
+      internalizedFootnotes[cleanId]?.plainText ||
+      internalizedFootnotes[`fn-${cleanId}`]?.plainText ||
+      '';
+    const cleanSnippet = noteContent.replace(/["\n\r]+/g, ' ').slice(0, 80);
+    return ` [注${num}](#fn-${cleanId}${cleanSnippet ? ` "${cleanSnippet}"` : ''}) `;
+  });
 };
 
 const previewDomMutationEngine = new DomMutationEngine();
@@ -298,8 +272,8 @@ export const EpubFinishedPreview: React.FC<EpubFinishedPreviewProps> = React.mem
         const cleanRel = relUrl.split('#')[0].split('?')[0];
         const stripped = cleanRel.replace(/^(\.\.\/)+/, '').replace(/^\.\//, '');
         const candidates = [
-          resolveEpubPath((opfDir || '') + chapter.fileName, cleanRel),
-          resolveEpubPath(chapter.fileName, cleanRel),
+          resolveRelativeEpubHref((opfDir || '') + chapter.fileName, cleanRel).filePath,
+          resolveRelativeEpubHref(chapter.fileName, cleanRel).filePath,
           stripped,
           opfDir ? `${opfDir}${stripped}` : ''
         ].filter(Boolean);

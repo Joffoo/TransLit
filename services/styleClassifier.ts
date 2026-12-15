@@ -11,7 +11,7 @@ import {
   EXCLUDED_PSEUDO_HEADING_CLASSES,
   parseEpubCssProfiles,
   resolveElementVisualStyle
-} from './domMutationEngine';
+} from './epubTypography';
 import {
   LEAF_CANDIDATE_TAGS,
   NON_TRANSLATABLE_SUBTREE_TAGS,
@@ -138,11 +138,6 @@ function getRunSignatureKey(el: Element, cssProfiles: Map<string, CssClassProfil
   ].join('|');
 }
 
-/**
- * Performs a fast zero-token census across the EPUB's XHTML chapters and stylesheets,
- * extracting styled candidate classes with usage counts, length distributions,
- * consecutive-run lengths, and 1-2 short real text excerpts.
- */
 export function buildBookStyleCensus(
   chaptersHtml: string[],
   originalCssTexts: string[],
@@ -206,7 +201,6 @@ export function buildBookStyleCensus(
     const doc = parseHtmlDocument(html);
     if (!doc.body) continue;
 
-    // Collect block leaf elements in order (exclude wrappers that contain nested block tags)
     const leafBlocks: Element[] = [];
     const blockDescIndex = buildBlockDescendantIndex(doc.body);
     const walkBlocks = (el: Element) => {
@@ -226,7 +220,6 @@ export function buildBookStyleCensus(
     };
     walkBlocks(doc.body);
 
-    // Track consecutive runs (both by class AND by shared visual typography signature)
     const blockRunLengths = new Array<number>(leafBlocks.length).fill(1);
     let runStart = 0;
     while (runStart < leafBlocks.length) {
@@ -274,7 +267,6 @@ export function buildBookStyleCensus(
       }
     });
 
-    // Collect inline styled elements (skipping links and empty anchors)
     for (const inlineEl of Array.from(
       doc.body.querySelectorAll('span[class], b[class], strong[class], i[class], em[class], small[class], big[class], cite[class], code[class], u[class]')
     )) {
@@ -312,7 +304,6 @@ export function buildBookStyleCensus(
         ? 'inline'
         : 'block';
 
-    // Filter out plain neutral body classes and unstyled inline wrappers to minimize tokens
     const cssSummary = formatCssSummary(profile);
     if (scope === 'block' && isNeutralBodyProfile(profile) && !EXCLUDED_PSEUDO_HEADING_CLASSES.test(acc.cls)) {
       continue;
@@ -342,7 +333,6 @@ export function buildBookStyleCensus(
     });
   }
 
-  // Prioritize visually distinctive & structurally telling classes before capping
   const scorePriority = (c: BookStyleCandidate): number => {
     let p = 0;
     const s = c.profile;
@@ -362,10 +352,6 @@ export function buildBookStyleCensus(
   return candidates.sort((a, b) => scorePriority(b) - scorePriority(a)).slice(0, maxCandidates);
 }
 
-/**
- * Builds a compact 1-shot prompt for classifying all styled CSS classes in an EPUB
- * into orthogonal Heti Chinese publishing roles.
- */
 export function buildStyleClassificationPrompt(candidates: BookStyleCandidate[]): {
   systemPrompt: string;
   userPrompt: string;
@@ -425,9 +411,6 @@ Allowed "role" for "inline" classes:
   return { systemPrompt, userPrompt };
 }
 
-/**
- * Strictly validates and normalizes the JSON output from AI style classification.
- */
 export function parseStyleClassificationResponse(
   rawText: string,
   candidates: BookStyleCandidate[]
@@ -494,10 +477,6 @@ export function parseStyleClassificationResponse(
   return result;
 }
 
-/**
- * Deterministic zero-token whole-book fallback classifier based on statistical census
- * across all occurrences of each CSS class in the EPUB.
- */
 export function deriveLocalStyleRoles(candidates: BookStyleCandidate[]): BookStyleRoleMap {
   const roles: BookStyleRoleMap = {};
 
@@ -521,7 +500,6 @@ export function deriveLocalStyleRoles(candidates: BookStyleCandidate[]): BookSty
       continue;
     }
 
-    // Block candidates
     const align = p.textAlign === 'center' || p.textAlign === 'right' || p.textAlign === 'left'
       ? p.textAlign
       : undefined;
@@ -582,7 +560,6 @@ export function deriveLocalStyleRoles(candidates: BookStyleCandidate[]): BookSty
       continue;
     }
 
-    // Multi-line centered/small-caps plaque or inscription (e.g. .centert/.center/.centerb)
     const isExplicitHeadingCls =
       /\b(part-title|fm-title|bm-title|book-title|halftitle|half-title|chap-title|chapter-title|sec\d*-title|title[12]|h[1-6]|cn|ct)\b/i.test(
         cls
@@ -601,7 +578,6 @@ export function deriveLocalStyleRoles(candidates: BookStyleCandidate[]): BookSty
       continue;
     }
 
-    // Bold declarative/long paragraph that is clearly NOT a heading (e.g. .centertb callout or bold body lead)
     const looksLikeLongOrProseBold =
       p.fontWeight === 'bold' &&
       !isExplicitHeadingCls &&

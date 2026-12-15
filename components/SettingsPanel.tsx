@@ -479,12 +479,12 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({ config, setConfig, disabl
                                     <option value="default">默认（不传参，沿用模型默认）</option>
                                     <option value="none">关闭 (none)</option>
                                     <option value="minimal">极低 (minimal)</option>
-                                    <option value="low">低 (low · 推荐翻译)</option>
+                                    <option value="low">低 (low)</option>
                                     <option value="medium">中 (medium)</option>
                                     <option value="high">高 (high)</option>
                                 </select>
                                 <p className="mt-1.5 text-[10px] text-neutral-500 font-mono leading-relaxed">
-                                    适用于支持 reasoning_effort 的推理模型，翻译建议选 low 或 none；若接口不支持会自动降级重发。
+                                    适用于支持 reasoning_effort 的推理模型；若接口不支持会自动降级重发。
                                 </p>
                             </div>
 
