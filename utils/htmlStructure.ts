@@ -1,8 +1,3 @@
-/**
- * Single source of truth for HTML5 / EPUB3 / legacy e-book structural tag taxonomy
- * and O(N) descendant block boundary indexing.
- */
-
 export const BLOCK_LEVEL_TAGS: ReadonlySet<string> = new Set([
   'P',
   'H1',
@@ -210,11 +205,6 @@ export const ALL_KNOWN_HTML_TAG_NAMES: ReadonlySet<string> = new Set([
   'math'
 ]);
 
-/**
- * Computes in a single O(N) bottom-up DFS the set of elements under `root`
- * whose subtree contains at least one descendant in `BLOCK_LEVEL_TAGS`
- * (excluding non-translatable subtrees and optional ignored subtrees such as footnote asides).
- */
 export function buildBlockDescendantIndex(
   root: Element,
   isIgnoredSubtree?: (el: Element) => boolean

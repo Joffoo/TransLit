@@ -24,9 +24,6 @@ async function runTests() {
   const engine = new DomMutationEngine();
   const epubService = new EpubService();
 
-  // =========================================================================
-  // Scene A: The Pale King (.calibre8/.calibre9/.bold) + 8-level nested blockquote + anti-italic contamination
-  // =========================================================================
   console.log('  [Scene A] Testing Calibre visual pseudo-headings, italic non-contamination & 8-level blockquote collapse...');
   const paleKingCss = `
     .calibre5 { text-decoration: underline; color: #0000ee; }
@@ -81,7 +78,6 @@ async function runTests() {
     `Expected extracted heading to have "## " prefix, got "${extractedA.blocks[0].slottedText}"`
   );
 
-  // Check adaptive CSS does NOT contaminate .calibre5 / .calibre8 with KaiTi italic rule
   const adaptiveCssA = buildAdaptiveChineseTypographyCss([paleKingCss]);
   const italicRuleMatch = adaptiveCssA.match(/\/\*\s*Chinese Typography Standard:[^*]*\*\/\s*([^{]+)\{/);
   assert.ok(italicRuleMatch, 'Expected italic rule in adaptive CSS');
@@ -89,7 +85,6 @@ async function runTests() {
     !italicRuleMatch[1].includes('.calibre8') && !italicRuleMatch[1].includes('.calibre5'),
     `Adaptive CSS must NOT apply KaiTi italic rule to .calibre5 or .calibre8 in The Pale King! Got: ${italicRuleMatch[1]}`
   );
-  // Check .calibre8 IS protected from body 2em text-indent & receives text-indent: 0 !important
   assert.ok(
     adaptiveCssA.includes(':not(.calibre8)'),
     'Expected .calibre8 to be excluded from 2em paragraph indent rule'
@@ -99,7 +94,6 @@ async function runTests() {
     'Expected .calibre8 to have text-indent: 0 !important protection'
   );
 
-  // Mutate in place & check 8-level blockquote collapsed to 1 blockquote + structuralTreeDiff === 0
   const mutatedA = engine.mutateDomInPlace(paleKingXhtml, '第二节\n\n深层嵌套的引文内容。', {
     cssProfiles: profilesA
   });
@@ -113,9 +107,6 @@ async function runTests() {
   assert.equal(diffA.diffCount, 0, `Expected structuralTreeDiff === 0, got diffs: ${diffA.diffs.join('; ')}`);
   console.log('  [OK] Scene A passed');
 
-  // =========================================================================
-  // Scene B: The Mezzanine & Hikikomori centering, right-alignment & hanging indent protection
-  // =========================================================================
   console.log('  [Scene B] Testing center/right align & negative hanging-indent preservation...');
   const mixedPublisherCss = `
     .h1 { font-size: xx-large; text-indent: 0; }
@@ -130,14 +121,12 @@ async function runTests() {
   `;
 
   const adaptiveCssB = buildAdaptiveChineseTypographyCss([mixedPublisherCss]);
-  // Verify negative hanging indents, centered/right classes, and pseudo-headings are excluded from p:not(...) 2em rule
   for (const cls of ['h1', 'h2', 'halftitle', 'bib1', 'bulletlist', 'numberlisth', 'textright', 'textcenter']) {
     assert.ok(
       adaptiveCssB.includes(`:not(.${cls})`),
       `Expected :not(.${cls}) in 2em indent rule`
     );
   }
-  // Verify hanging indent classes (.bib1, .bulletlist, .numberlisth) are NOT forced to text-indent: 0 !important
   const headingSection = adaptiveCssB.split('/* Preserve non-indented')[0] + adaptiveCssB.split('/* Chinese Typography Standard')[0];
   const zeroIndentBlocks = adaptiveCssB.match(/[^}]+text-indent:\s*0\s*!important[^}]*\}/g) || [];
   const allZeroIndentSelectors = zeroIndentBlocks.join('\n');
@@ -147,15 +136,12 @@ async function runTests() {
       `Hanging indent class ${hangCls} must NOT be forced to text-indent: 0 !important`
     );
   }
-  // Verify .calibre5 (which actually has font-style: italic in this book) IS picked up dynamically for KaiTi
   const italicRuleB = adaptiveCssB.match(/\/\*\s*Chinese Typography Standard:[^*]*\*\/\s*([^{]+)\{/);
   assert.ok(italicRuleB && italicRuleB[1].includes('.calibre5'), 'Expected .calibre5 italic class to be detected dynamically when CSS declares font-style: italic');
-  // Verify inline style pseudo-heading detection even without class
   const inlinePseudoHtml = `<p style="font-size: 1.45em; font-weight: bold; text-align: center;">Chapter One</p>`;
   const inlineEl = parseHtmlDocument(inlinePseudoHtml).querySelector('p')!;
   assert.equal(getHeadingMarkdownLevel(inlineEl), 1, 'Expected inline large bold centered <p> to be detected as H1');
 
-  // Extreme edge cases for Multi-Dimensional Weighted Feature Scoring Engine
   const smallCapsHeadingEl = parseHtmlDocument(
     `<p style="font-variant: small-caps; text-align: center; text-indent: 0;">The Early Years</p>`
   ).querySelector('p')!;
@@ -193,16 +179,12 @@ async function runTests() {
   void headingSection;
   console.log('  [OK] Scene B passed');
 
-  // =========================================================================
-  // Scene C: Heading prefix restoration when LLM omits `#` + Bilingual DP alignment
-  // =========================================================================
   console.log('  [Scene C] Testing missing-# heading restoration & bilingual DP alignment...');
   const srcMdC = `# Chapter 1\n\nBody paragraph.`;
   const tgtMdC = `第一章\n\n正文段落。`;
   const restoredC = restoreHeadingPrefixesFromSource(srcMdC, tgtMdC);
   assert.equal(restoredC, `# 第一章\n\n正文段落。`, `Expected restored heading prefix, got "${restoredC}"`);
 
-  // Also test alignMarkdownBlocks directly WITHOUT pre-restoring `#` (simulating raw un-prefixed LLM output)
   const sBlocksC = splitMarkdownIntoBlocks(srcMdC);
   const tBlocksRawC = splitMarkdownIntoBlocks(tgtMdC); // target block 0 is 'paragraph' because no `#`
   const alignedC = alignMarkdownBlocks(sBlocksC, tBlocksRawC);
@@ -211,12 +193,10 @@ async function runTests() {
   assert.equal(alignedC[0].sourceContent, '# Chapter 1');
   assert.equal(alignedC[0].targetContent, '# 第一章', 'Expected alignMarkdownBlocks to restore `# ` onto unprefixed heading');
 
-  // Render full bilingual EPUB3 HTML and verify <h1> appears for BOTH source and target
   const bilingualHtmlC = await epubService.renderBilingualChapterEpub3Html(tgtMdC, {}, {}, srcMdC, 'source_first');
   assert.ok(bilingualHtmlC.includes('<h1>Chapter 1</h1>'), `Expected <h1>Chapter 1</h1> in bilingual HTML, got:\n${bilingualHtmlC}`);
   assert.ok(bilingualHtmlC.includes('<h1>第一章</h1>'), `Expected <h1>第一章</h1> in bilingual HTML, got:\n${bilingualHtmlC}`);
 
-  // Also test DomMutationEngine DP alignment when LLM splits an earlier paragraph (M = N + 1) before an unprefixed heading
   const engineC = new DomMutationEngine();
   const dpSources = [
     'In most cases of social withdrawal, it may seem that hikikomori patients are avoiding the rest of the world, when in fact they harbor a strong desire to interact with others. In most cases of schizophrenia, however, the patient is trying to completely avoid all contact.',
@@ -245,37 +225,28 @@ async function runTests() {
   );
   console.log('  [OK] Scene C passed');
 
-  // =========================================================================
-  // Scene D: Heti text micro-typography normalization (including Arabic numerals & idempotency)
-  // =========================================================================
   console.log('  [Scene D] Testing Heti text CJK-Latin/Digit Pangu spacing, idempotency & punctuation normalization...');
   const rawHetiInput = '<p>在1996年11月使用AI技术--真的很好...对吧 ， 朋友 ！<a href="#fn-1" data-fn-id="1"><sup>[1]</sup></a></p>';
   const expectedHetiOutput = '<p>在 1996 年 11 月使用 AI 技术——真的很好……对吧，朋友！<a href="#fn-1" data-fn-id="1"><sup>[1]</sup></a></p>';
   const actualHetiOutput = applyHetiTextTypography(rawHetiInput);
   assert.equal(actualHetiOutput, expectedHetiOutput, `Heti text output mismatch:\nExpected: ${expectedHetiOutput}\nActual:   ${actualHetiOutput}`);
 
-  // Explicit idempotency check (calling twice must NOT produce double spaces)
   assert.equal(
     applyHetiTextTypography(expectedHetiOutput),
     expectedHetiOutput,
     'applyHetiTextTypography must be 100% idempotent when spaces already exist'
   );
 
-  // Percentage / temperature symbols and preview footnote tokens [注1]
   assert.equal(
     applyHetiTextTypography('提升了50%以上，温度达37℃左右 [注1](#fn-1)'),
     '提升了 50% 以上，温度达 37℃ 左右 [注1](#fn-1)',
     'Expected Pangu spacing with %/℃ and preserved [注1] token'
   );
 
-  // Also verify footnote slots are never altered
   const slotInput = '这是__FN_REF_1-1__测试AI文本。';
   assert.equal(applyHetiTextTypography(slotInput), '这是__FN_REF_1-1__测试 AI 文本。');
   console.log('  [OK] Scene D passed');
 
-  // =========================================================================
-  // Scene E: Heti CSS properties & full end-to-end parseEpub -> generateEpub check
-  // =========================================================================
   console.log('  [Scene E] Testing Heti CSS properties & end-to-end EPUB parse/export...');
   const defaultEnhancementCss = buildAdaptiveChineseTypographyCss();
   for (const requiredToken of [
@@ -299,7 +270,6 @@ async function runTests() {
     'Enhancement CSS must NOT contain word-break: break-all'
   );
 
-  // Full ZIP end-to-end test using The Pale King pattern
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
   zip.file(
@@ -327,7 +297,6 @@ async function runTests() {
   assert.equal(parsed.chapters[0].title, '§2', `Expected chapter title "§2" detected from CSS pseudo-heading, got "${parsed.chapters[0].title}"`);
   assert.ok(parsed.chapters[0].markdown.startsWith('## '), `Expected parsed markdown to start with "## ", got "${parsed.chapters[0].markdown}"`);
 
-  // Simulate LLM translation WITHOUT `#`
   parsed.chapters[0].translatedMarkdown = '第二节\n\n深层嵌套的AI引文--真的很好。';
 
   const exportZipLoader = new JSZip();
@@ -356,9 +325,6 @@ async function runTests() {
   assert.equal(outDoc.querySelectorAll('blockquote').length, 1, 'Exported XHTML should collapse 8 nested blockquotes into 1');
   console.log('  [OK] Scene E passed');
 
-  // =========================================================================
-  // Scene F: Offline Consecutive Short-Line Veto, Bold Non-Headings & Exemptions
-  // =========================================================================
   console.log('  [Scene F] Testing offline consecutive short-line veto, bold non-headings & exemptions...');
   const sceneFCss = `
     .centert { font-size: 0.9em; font-weight: bold; text-align: center; font-variant: small-caps; text-indent: 0; margin-top: 1em; }
@@ -373,7 +339,6 @@ async function runTests() {
   const profilesF = parseEpubCssProfiles([sceneFCss]);
   const offlineCssF = buildAdaptiveChineseTypographyCss([sceneFCss]);
 
-  // Verify .bold-lead is in bold selector and NOT in heading selector; .stickupcap is neutralized
   const headingMatchF = offlineCssF.match(/\/\*\s*Semantic Headings & Publisher Pseudo-Headings\s*\*\/\s*([\s\S]*?)\{/);
   assert.ok(headingMatchF && !headingMatchF[1].includes('.bold-lead'), 'Bold non-indented prose .bold-lead must NOT become a CSS heading');
   assert.ok(
@@ -385,7 +350,6 @@ async function runTests() {
     'Offline CSS must neutralize .stickupcap dropcap weight'
   );
 
-  // Offline 3-line plaque without bookStyleRoles -> vetoed from headings & stamped quote-line
   const plaqueOfflineXhtml = `<html xmlns="http://www.w3.org/1999/xhtml"><body>
     <p><span class="stickupcap">I</span>t began in front of a plaque:</p>
     <p class="centert">IN THIS BUILDING DURING THE SUMMER OF 1956</p>
@@ -423,7 +387,6 @@ async function runTests() {
   assert.notEqual(docF.querySelector('p.bold-lead')?.getAttribute('data-translit-role'), 'h2');
   assert.notEqual(docF.querySelector('blockquote p')?.getAttribute('data-translit-role'), 'h2');
 
-  // 2-line exemptions preserved: CHAPTER 1 + title AND chapter-opening 1.4em display title
   const exemptXhtml = `<html xmlns="http://www.w3.org/1999/xhtml"><body>
     <p style="font-weight: bold; text-align: center; text-transform: uppercase; letter-spacing: 0.08em; text-indent: 0;">CHAPTER 1</p>
     <p style="font-weight: bold; text-align: center; font-variant: small-caps; text-indent: 0;">The Rise of Machines</p>
@@ -438,9 +401,6 @@ async function runTests() {
   assert.ok(extractedExempt.blocks[3].slottedText.startsWith('#'), 'Chapter-opening 1.4em line 2 must remain heading');
   console.log('  [OK] Scene F passed');
 
-  // =========================================================================
-  // Scene G: 4->1 DP Merge Zero English Leak, Structural Isomorphism & Quote-Pos Re-indexing
-  // =========================================================================
   console.log('  [Scene G] Testing 4->1 DP merge zero English leak & quote-pos re-indexing...');
   const plaqueBookRoles = {
     centert: { role: 'quote' as const, scope: 'block' as const, align: 'center' as const },
@@ -457,7 +417,6 @@ async function runTests() {
     <p class="centertb">AI is creating intelligent machines that can think like humans.</p>
   </body></html>`;
 
-  // Clean up test literal footnote placeholder inside source DOM so it uses normal <a> noteref
   const realMergeXhtml = mergeXhtml.replace(
     '__FN_REF_8-1__',
     '<a epub:type="noteref" href="#fn-8-1" data-fn-id="8-1">[1]</a>'
@@ -501,7 +460,6 @@ async function runTests() {
   const diffG = computeStructuralTreeDiff(realMergeXhtml, mutated4to1);
   assert.equal(diffG.diffCount, 0, `4->1 merge with data-translit-merged must maintain structuralTreeDiff === 0, got: ${diffG.diffs.join('; ')}`);
 
-  // Partial plaque merge leaving only 1 visible plaque line -> re-index data-translit-quote-pos to "single"
   const partialMergeTranslation = [
     '我盯着青铜牌匾：__FN_REF_8-1__',
     '1956 年夏天达特茅斯人工智能研究项目创立大会在此举行。',
@@ -537,9 +495,6 @@ async function runTests() {
   );
   console.log('  [OK] Scene G passed');
 
-  // =========================================================================
-  // Scene H: Reader Custom Font Inheritance + KaiTi Preservation + Inline Strip
-  // =========================================================================
   console.log('  [Scene H] Testing reader custom font inheritance, KaiTi rules & inline font-family stripping...');
   const adaptiveCssH = buildAdaptiveChineseTypographyCss();
   const extractCssBlock = (css: string, selectorSnippet: string): string => {
@@ -568,7 +523,6 @@ async function runTests() {
     'CSS must NOT contain invalid mid-list generic font-family "sans-serif,"'
   );
 
-  // Bilingual CSS must let .bilingual-target inherit reader custom font while preserving KaiTi on em/blockquote
   assert.ok(
     !/font-family\s*:/i.test(extractCssBlock(BILINGUAL_EPUB_CSS, '.bilingual-target {')),
     '.bilingual-target must NOT declare font-family'
@@ -582,7 +536,6 @@ async function runTests() {
     '.bilingual-target blockquote must keep KaiTi font stack'
   );
 
-  // All KaiTi semantic selectors must preserve KaiTi font stack
   for (const kaiSelector of [
     'em, i, cite',
     '[data-translit-role="emphasis"] {',
@@ -600,7 +553,6 @@ async function runTests() {
     );
   }
 
-  // Unit check for stripInlineFontFamilyForChineseEpub helper
   const strippedSample = stripInlineFontFamilyForChineseEpub(
     `<html><head><style>body { font-family: "Times New Roman", serif; color: #222; }</style></head><body class="calibre" style="color: #111; font-family: 'Times New Roman', serif; line-height: 1.6"><p>Hi</p></body></html>`
   );
@@ -611,7 +563,6 @@ async function runTests() {
     `Expected helper to keep other <body style> declarations cleanly, got: ${strippedSample}`
   );
 
-  // E2E Calibre-style EPUB export test with <style> and <body style="font-family: ...">
   const calibreZip = new JSZip();
   calibreZip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
   calibreZip.file(
@@ -701,7 +652,6 @@ async function runTests() {
   );
   console.log('  [OK] Scene H passed');
 
-  // Scene I: Heading font inheritance, .noindent body indent, LI negative-indent preservation, and data-table cell isolation
   console.log('  [Scene I] Testing heading font inheritance, .noindent, list bullets, and data-table isolation...');
   const sceneICss = `
     .noindent { text-indent: 0; margin: 0; }

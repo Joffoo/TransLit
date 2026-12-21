@@ -12,7 +12,6 @@ import {
 async function main() {
   console.log('--- Running MathJax SVG EPUB End-to-End Verification ---');
 
-  // 1. Unit tests: LaTeX -> SVG (inline & block)
   const inlineSvg = renderLatexToSvg('E = mc^2', false);
   assert.ok(inlineSvg.includes('<svg'), 'Inline LaTeX must render <svg>');
   assert.ok(inlineSvg.includes('translit-math-svg-inline'), 'Inline SVG must carry inline class');
@@ -24,7 +23,6 @@ async function main() {
   assert.ok(blockSvg.startsWith('<span class="translit-math-block"><svg'), 'Block LaTeX must be wrapped in .translit-math-block');
   assert.ok(blockSvg.includes('translit-math-svg-block'), 'Block SVG must carry block class');
 
-  // 2. Unit tests: MathML -> SVG
   const mmlInline = renderMathMlToSvg(
     '<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><msup><mi>a</mi><mn>2</mn></msup><mo>+</mo><msup><mi>b</mi><mn>2</mn></msup><mo>=</mo><msup><mi>c</mi><mn>2</mn></msup></math>'
   );
@@ -35,13 +33,11 @@ async function main() {
   );
   assert.ok(mmlBlock.includes('translit-math-block') && mmlBlock.includes('translit-math-svg-block'), 'Block MathML must render block SVG');
 
-  // 3. Currency guard in convertLatexInTextToSvg
   const mixedText = '门票价格为 $10 和 $20，但质能方程是 $E = mc^2$。';
   const convertedMixed = convertLatexInTextToSvg(mixedText);
   assert.ok(convertedMixed.includes('$10 和 $20'), 'Currency must remain untouched');
   assert.ok(convertedMixed.includes('<svg') && !convertedMixed.includes('$E = mc^2$'), 'Inline LaTeX must become SVG');
 
-  // 4. XHTML <math> replacement + math-block role stamping
   const rawXhtml = `<?xml version="1.0" encoding="utf-8"?>
   <html xmlns="http://www.w3.org/1999/xhtml">
   <body>
@@ -54,13 +50,11 @@ async function main() {
   assert.ok(convertedXhtml.includes('data-translit-role="math-block"'), 'Single block-math <p> must receive data-translit-role="math-block"');
   assert.equal(parseXmlDocument(convertedXhtml).getElementsByTagName('parsererror').length, 0, 'Converted XHTML must be valid XML');
 
-  // 5. CSS rules check
   const css = buildAdaptiveChineseTypographyCss();
   assert.ok(css.includes('svg:not(.translit-math-svg)'), 'Global svg rule must exclude .translit-math-svg');
   assert.ok(css.includes('.translit-math-block'), 'CSS must include .translit-math-block');
   assert.ok(css.includes('[data-translit-role="math-block"]'), 'CSS must include [data-translit-role="math-block"]');
 
-  // 6. Full EPUB round-trip with a math-heavy EPUB3 book (both MathML and LaTeX)
   const zip = new JSZip();
   zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
   zip.file(
@@ -107,7 +101,6 @@ async function main() {
   const parsed = await epubService.parseEpub(epubBuffer as any);
   assert.equal(parsed.chapters.length, 1);
 
-  // Simulate translated markdown containing both inline and block LaTeX
   parsed.chapters[0].translatedMarkdown = [
     '# 相对论与微积分',
     '爱因斯坦证明了质能方程 $E = mc^2$，而门票只要 $10 和 $20。',

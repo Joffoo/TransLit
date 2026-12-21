@@ -102,12 +102,10 @@ function attachApiProxyMiddleware(middlewares: {
       return;
     }
 
-    // Collect request body
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const body = Buffer.concat(chunks);
 
-    // Forward to actual API endpoint (Node.js fetch is not browser-sandboxed)
     const forwardHeaders: Record<string, string> = {
       accept: (req.headers['accept'] as string) || 'application/json',
       'user-agent': (req.headers['user-agent'] as string) || 'TransLit-Proxy/2.0',
@@ -223,12 +221,6 @@ function attachApiProxyMiddleware(middlewares: {
   });
 }
 
-/**
- * Local Vite dev & preview middleware plugin: intercepts /__api_proxy requests and
- * forwards them server-side to bypass browser CORS restrictions.
- * In Cloudflare Workers/Pages production, the same /__api_proxy contract is served
- * by cloudflare/worker.ts and functions/__api_proxy.ts.
- */
 function apiProxyPlugin(): Plugin {
   return {
     name: 'translit-api-proxy',
@@ -244,7 +236,6 @@ function apiProxyPlugin(): Plugin {
 export default defineConfig(() => {
     return {
       define: {
-        // Prevent mathjax-full/js/components/version.js from falling back to eval('require') in browser bundles
         PACKAGE_VERSION: JSON.stringify('3.2.2'),
       },
       server: {

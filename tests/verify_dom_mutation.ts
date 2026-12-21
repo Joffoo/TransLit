@@ -53,7 +53,6 @@ async function runSeam1Tests() {
     }
   };
 
-  // 1. Extract translatable blocks from DOM without flattening tags (immutable chapter number td.bor1 is skipped)
   const extraction = engine.extractTranslatablePayload(sampleXhtml, internalizedFootnotes);
   assert.equal(
     extraction.blocks.length,
@@ -70,7 +69,6 @@ async function runSeam1Tests() {
     'Extracted payload must preserve inline italic markup'
   );
 
-  // Simulate AI translation of the extracted payload
   const translatedPayload = extraction.payloadText
     .replace('WHAT IS SOCIAL WITHDRAWAL?', '什么是社会性退缩？')
     .replace('Tragedies of Indifference', '冷漠的悲剧')
@@ -83,7 +81,6 @@ async function runSeam1Tests() {
       '我一上来就描述这样一起悲剧事件，是否让你感到不适？'
     );
 
-  // 2. Mutate DOM in-place (Monolingual)
   const mutatedBodyHtml = engine.mutateDomInPlace(sampleXhtml, translatedPayload, {
     internalizedFootnotes,
     translatedFootnotes: { '1-1': '斋藤环，1998年。' },
@@ -93,7 +90,6 @@ async function runSeam1Tests() {
     imagesRelPath: '../Images/'
   });
 
-  // 3. Verify Structural Tree-Diff == 0 (excluding injected footnote popup asides and noteref children)
   const diffResult = computeStructuralTreeDiff(sampleXhtml, mutatedBodyHtml);
   assert.equal(
     diffResult.diffCount,
@@ -101,7 +97,6 @@ async function runSeam1Tests() {
     `Expected Structural Tree-Diff == 0, but got ${diffResult.diffCount} diffs:\n${diffResult.diffs.join('\n')}`
   );
 
-  // 4. Verify all original classes and nested tags are 100% preserved
   const mutatedDoc = parseHtmlDocument(mutatedBodyHtml);
   assert.ok(mutatedDoc.querySelector('table.title2'), 'table.title2 must be preserved');
   assert.ok(mutatedDoc.querySelector('td.bor1 a#p17.calibre4'), 'td.bor1 and anchor #p17.calibre4 must be preserved');
@@ -129,7 +124,6 @@ async function runSeam1Tests() {
     'Footnote popup aside #fn-1-1 must be appended at end of body'
   );
 
-  // 5. Verify Conclusion empty number cell (title-num-empty), subtitle (h2), and generic non-Calibre title table
   const conclusionXhtml = `<html xmlns="http://www.w3.org/1999/xhtml"><body>
     <table class="title2"><tr>
       <td class="bor1"><a id="p177"></a>&nbsp;</td>
@@ -179,7 +173,6 @@ async function runSeam1Tests() {
   );
   assert.equal(genericMutated.querySelector('td')?.textContent?.trim(), 'IV');
 
-  // 6. Verify legacy cached translation starting with "第二章" aligns cleanly without shifting td.top
   const legacyCh2Xhtml = `<html xmlns="http://www.w3.org/1999/xhtml"><body>
     <table class="title2"><tr><td class="bor1">2</td><td class="top"><small>THE SYMPTOMS AND DEVELOPMENT OF SOCIAL WITHDRAWAL</small></td></tr></table>
     <p class="sec1-titlea">Statistical Surveys of Social Withdrawal</p>
@@ -203,14 +196,12 @@ async function runSeam1Tests() {
     'p.sec1-titlea must stay aligned with its section heading'
   );
 
-  // Regression: sanitizeTargetHtml preserves bold <b> inline tags
   assert.equal(
     engine.sanitizeTargetHtml('这是<b>重要内容</b>'),
     '这是<b>重要内容</b>',
     'sanitizeTargetHtml must preserve valid <b> tags'
   );
 
-  // Regression: 1->3 paragraph split alignment preserves all translated segments
   const splitAligned = engine.alignTargetParagraphsToDomBlocks(
     ['A single long source paragraph.'],
     ['第一段。', '第二段。', '第三段。'],
@@ -223,7 +214,6 @@ async function runSeam1Tests() {
     '1->3 paragraph alignment must merge all three translated segments into block 0'
   );
 
-  // Regression: XML-unsafe chars inside translated footnotes are escaped while balanced inline <i> tags survive
   const escapedFnHtml = engine.mutateDomInPlace(
     '<p>Hi<a href="#fn-1" data-fn-id="1">[1]</a></p>',
     '你好__FN_REF_1__',
@@ -310,7 +300,6 @@ async function runSeam2Tests() {
 
   const doc = parseHtmlDocument(bilingualHtml);
 
-  // Verify pseudo-heading p.sec1-titlea is cloned in-place with original class preserved on BOTH source and target!
   const sec1Nodes = Array.from(doc.querySelectorAll('p.sec1-titlea'));
   assert.equal(sec1Nodes.length, 2, 'Bilingual mode must produce 2 p.sec1-titlea nodes (source + cloned target)');
   assert.ok(sec1Nodes[0].classList.contains('bilingual-source'), 'First node in source_first must have .bilingual-source');
@@ -318,7 +307,6 @@ async function runSeam2Tests() {
   assert.equal(sec1Nodes[0].textContent?.trim(), 'Tragedies of Indifference');
   assert.equal(sec1Nodes[1].textContent?.trim(), '冷漠的悲剧');
 
-  // Verify paragraph footnote links: source points to #fn-src-1-1, target points to #fn-1-1
   const flushNodes = Array.from(doc.querySelectorAll('p.flush-left'));
   assert.equal(flushNodes.length, 2, 'Bilingual mode must produce 2 p.flush-left nodes');
   const srcLink = flushNodes[0].querySelector('a.noteref');
@@ -326,7 +314,6 @@ async function runSeam2Tests() {
   assert.equal(srcLink?.getAttribute('href'), '#fn-src-1-1', 'Source paragraph footnote link must point to #fn-src-1-1');
   assert.equal(tgtLink?.getAttribute('href'), '#fn-1-1', 'Target paragraph footnote link must point to #fn-1-1');
 
-  // Verify dual footnote asides
   assert.ok(
     doc.querySelector('aside#fn-src-1-1')?.textContent?.includes('English footnote text.'),
     'Must generate #fn-src-1-1 aside with English footnote'
@@ -346,7 +333,6 @@ async function runSeam3Tests() {
 
   const epubService = new EpubService();
 
-  // 3a. Zero-CSS minimal EPUB auto-generates translit.css, links it in OPF & XHTML, places mimetype first & STORE
   const inZip = new JSZip();
   inZip.file('META-INF/container.xml', '<?xml version="1.0" encoding="utf-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
   inZip.file('OEBPS/content.opf', '<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title id="t1">Zero CSS Book</dc:title><dc:language id="l1">en</dc:language></metadata><manifest><item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>');
@@ -404,7 +390,6 @@ async function runSeam3Tests() {
   assert.ok(outCh1.includes('R&amp;D 注释 &amp; &lt;标签&gt; 测试'), 'Aside footnote must escape XML special chars');
   assert.equal(parseXmlDocument(outCh1).getElementsByTagName('parsererror').length, 0, 'Generated XHTML must have 0 parsererror');
 
-  // 3b. KaTeX inlineMath must render real formulas but never match currency amounts ($10 and $20)
   const mathAndCurrencyHtml = await epubService.renderChapterEpub3Html(
     'Einstein wrote $E = mc^2$ while tickets cost $10 and $20 today.',
     {},
@@ -419,7 +404,6 @@ async function runSeam3Tests() {
     `Currency values must remain plain text without math parsing, got: ${mathAndCurrencyHtml}`
   );
 
-  // 3c. FootnoteResolver must remove ALL continuation paragraphs of internalized same-page multi-paragraph footnotes
   const resolver = new FootnoteResolver();
   const samePageHtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
@@ -437,7 +421,6 @@ async function runSeam3Tests() {
   assert.equal(bodyText.includes('First paragraph of same-page footnote'), false, 'First para of internalized same-page note must be removed from body');
   assert.equal(bodyText.includes('Second continuation paragraph of same-page footnote'), false, 'Continuation para of internalized same-page note must also be removed from body');
 
-  // 3d. Inline XHTML grammar barrier rescues malformed LLM tags & protects XHTML well-formedness
   assert.equal(
     sanitizeInlineXhtmlForLeaf('<span class="“stickupcap”" 站</span>在一历史纪念牌前'),
     '站在一历史纪念牌前',
@@ -464,7 +447,6 @@ async function runSeam3Tests() {
     'Orphan closing and unclosed inner tags must be stripped cleanly'
   );
 
-  // 3e. Single-newline list & heading boundary recovery aligns Notes items 1-to-1
   const notesXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <body>
@@ -509,7 +491,6 @@ async function runSeam3Tests() {
   assert.equal(noteItems[1].textContent?.trim(), '2. 第二条注释。');
   assert.equal(noteItems[5].textContent?.trim(), '6. 第六条注释。');
 
-  // 3f. Non-noteref <a role="doc-backlink" id="en000"> must unwrap cleanly at input, preserve #en000 on write-back, and strip shell <a> on output
   const backlinkNotesXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <body>
@@ -545,7 +526,6 @@ async function runSeam3Tests() {
   assert.ok(backlinkDoc.querySelector('li.note a#en000'), 'Preserved empty <a id="en000"> anchor must survive write-back');
   assert.ok(!mutatedBacklink.includes('&lt;a'), `Exported XHTML must not contain escaped &lt;a, got: ${mutatedBacklink}`);
 
-  // 3f-2. Publisher CSS list-style-type: none + empty spacer .spn { padding-left: 0.5em } + hand-numbered fallback without CSS
   const notesCssProfiles = parseEpubCssProfiles([
     '.note-list { list-style-type: none; padding: 0em; } .note { text-indent: -1.25em; } .spn { padding-left: 0.5em; }'
   ]);
@@ -584,7 +564,6 @@ async function runSeam3Tests() {
     'Hand-numbered <ol> without CSS must still receive data-translit-list="none"'
   );
 
-  // 3g. N === M adjacent heading/body inversion guard protects Introduction-style swapped paragraph + <h2>
   const introSwapXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <body>
@@ -610,7 +589,6 @@ async function runSeam3Tests() {
     'Swapped long body paragraph must be restored back into <p.indent>'
   );
 
-  // 3h. Inline <img> inside leaf <p> must be slotted cleanly and safe cached <img> tags must render instead of escaping to literal text
   const inlineImgXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <body>
@@ -640,7 +618,6 @@ async function runSeam3Tests() {
     'Unsafe javascript: image src must be stripped'
   );
 
-  // 3i. Mixed-content <li> with direct inline text/tags + nested <p> must extract & translate BOTH runs without leaving English
   const mixedLiXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <body>
@@ -674,7 +651,6 @@ async function runSeam3Tests() {
     'Mixed-content <li> normalization must keep structural Tree-Diff == 0'
   );
 
-  // 3j. Japanese <ruby> furigana annotations (<rt>, <rp>, <rtc>) must be stripped cleanly across DOM, bilingual mode, footnotes & cache refresh
   const japaneseRubyXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <body>
@@ -742,7 +718,6 @@ async function runSeam3Tests() {
     'sanitizeFootnoteTextForXhtml must strip leaked <ruby>/<rt>/<rp> markup'
   );
 
-  // Nested inline formatting and footnote anchor inside <ruby>
   const nestedRubyXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <body>

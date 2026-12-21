@@ -1,10 +1,3 @@
-/**
- * Explicit Block-ID Wire Protocol (`[B1]`, `[B2]`, ...):
- * Gives every extracted DOM leaf block a deterministic identity across LLM requests
- * so block-order swaps (e.g. swapping a body paragraph with its following <h2>)
- * and accidental heading-into-body merges are eliminated at the protocol layer.
- */
-
 export interface EncodedBlocksResult {
   encodedText: string;
   blockCount: number;
@@ -25,20 +18,11 @@ const STRAY_BLOCK_MARKER_LINE_RE =
 const LINE_START_BLOCK_MARKER_RE =
   /(?:^|\n)[ \t]*(?:\[|【|〔)\s*[Bb]\s*(\d+)\s*(?:\]|】|〕)[ \t]*[:：]?[ \t]*/g;
 
-/**
- * Strips any stray `[B1]` / `【B1】` / `〔B1〕` prefixes at the start of lines.
- */
 export function stripBlockProtocolMarkers(text: string): string {
   if (!text) return '';
   return text.replace(STRAY_BLOCK_MARKER_LINE_RE, '$1');
 }
 
-/**
- * Encodes a `\n\n`-separated chunk of leaf DOM blocks with 1-based `[Bk]` wire IDs.
- * Leading Markdown `#` heading prefixes are stripped on the wire because target DOM tags
- * (`<h1>`..`<h6>`) already retain their heading identity in-place; stripping `#` eliminates
- * the conflict with prompts that forbid outputting `#`.
- */
 export function encodeBlocksForWire(chunkText: string): EncodedBlocksResult {
   if (!chunkText || !chunkText.trim()) {
     return { encodedText: chunkText || '', blockCount: 0, sourceBlocks: [] };
@@ -65,12 +49,6 @@ export function encodeBlocksForWire(chunkText: string): EncodedBlocksResult {
   };
 }
 
-/**
- * Decodes LLM output carrying `[B1]`..`[Bk]` markers back into canonical `1..K` order,
- * separated by `\n\n`. Any accidental blank lines inside a single `[Bk]` block are folded
- * to `<br/>` so block count parity is preserved.
- * Falls back transparently (`usedBlockProtocol: false`) when a model or legacy cache omits `[Bk]`.
- */
 export function decodeBlocksFromWire(
   rawResponseBody: string,
   expectedBlockCount: number
@@ -99,8 +77,6 @@ export function decodeBlocksFromWire(
     }
   }
 
-  // If at least one valid line-start `[Bk]` exists and some valid IDs were placed inline
-  // after prose on the same line, split only those missing valid IDs onto new lines.
   if (seenLineStartIds.size > 0 && seenLineStartIds.size < expectedBlockCount) {
     normalized = normalized.replace(
       /(?<=[^\n])[ \t]*((?:\[|【|〔)\s*[Bb]\s*(\d+)\s*(?:\]|】|〕))/g,
@@ -145,7 +121,6 @@ export function decodeBlocksFromWire(
   let outOfOrderCount = 0;
   let lastSeenId = 0;
 
-  // Recover preamble before first marker ONLY if B1 itself was omitted and first marker is > 1
   if (validMatches[0].id > 1 && validMatches[0].matchIndex > 0) {
     const preamble = normalized.slice(0, validMatches[0].matchIndex).trim();
     if (preamble) {

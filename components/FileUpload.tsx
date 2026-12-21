@@ -43,7 +43,6 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
     e.preventDefault();
     e.stopPropagation();
     
-    // Prevent flickering when dragging over child elements
     if (e.currentTarget.contains(e.relatedTarget as Node)) {
       return;
     }
@@ -61,7 +60,6 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
     const files = e.dataTransfer.files;
     if (files && files.length > 0) {
       const file = files[0];
-      // Basic validation for EPUB extension
       if (file.name.toLowerCase().endsWith('.epub')) {
         setError(null);
         onFileSelect(file);

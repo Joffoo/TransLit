@@ -9,7 +9,6 @@ import {
 function runTests() {
   console.log('--- Running Glossary Consistency & Drift Guard Verification ---');
 
-  // 1. Untranslated ASCII leak & lowercase speaker label fixed even when deltaGlossary is empty
   {
     const currentGlossary = [
       'Robotaxi=机器人出租车',
@@ -35,7 +34,6 @@ function runTests() {
     console.log('  [PASS] Untranslated leak & speaker label guard works even with empty deltaGlossary');
   }
 
-  // 2. Parenthetical English glosses and self-containing glosses (e.g. LLM=大语言模型（LLM）) are never nested/corrupted
   {
     const currentGlossary = 'LLM=大语言模型（LLM）\nAsh=阿什(男)';
     const chunkText = '阿什（Ash）和 Ash 一起测试了大语言模型（LLM）以及独立的 LLM。';
@@ -48,7 +46,6 @@ function runTests() {
     console.log('  [PASS] Parenthetical glosses (阿什（Ash） & 大语言模型（LLM）) protected while standalone LLM unified');
   }
 
-  // 3. Delta drift reconciliation protects footnote slots & HTML tags
   {
     const currentGlossary = 'Robotaxi=机器人出租车';
     const deltaGlossary = 'Robotaxi=无人出租车';
@@ -66,7 +63,6 @@ function runTests() {
     console.log('  [PASS] Delta drift reconciliation protects HTML attributes & footnote slots');
   }
 
-  // 4. Late-discovered term retroactive cascading safety filter
   {
     const newlyAdded = {
       Ash: '阿什(男)',

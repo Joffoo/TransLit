@@ -1,8 +1,3 @@
-/**
- * Universal DOM Adapter for Browser (DOMParser/XMLSerializer) and Node.js (jsdom).
- * Ensures deterministic DOM/AST parsing in both Vite browser runtime and Node CLI/tests.
- */
-
 let domInitialized = false;
 
 export function ensureDomGlobals(): void {
@@ -47,11 +42,6 @@ const HTML5_VOID_ELEMENTS = new Set([
   'wbr'
 ]);
 
-/**
- * Expands XHTML self-closing non-void elements (e.g. `<script .../>`, `<span .../>`, `<style .../>`)
- * into explicit open/close pairs before HTML5 `text/html` parsing, while preserving HTML5 void elements
- * and foreign `<svg>` / `<math>` subtrees untouched.
- */
 export function expandXhtmlSelfClosingTags(html: string): string {
   if (!html || !html.includes('/>')) return html || '';
 
@@ -100,11 +90,6 @@ export function serializeXmlNode(node: Node): string {
   return serializer.serializeToString(node);
 }
 
-/**
- * Normalizes a relative path inside an EPUB archive relative to a source file path.
- * E.g. resolveRelativeEpubPath('Text/chapter1.xhtml', '../Notes/notes.xhtml#fn1')
- * -> { filePath: 'Notes/notes.xhtml', hash: 'fn1' }
- */
 export function resolveRelativeEpubHref(
   fromFilePath: string,
   href: string
@@ -132,7 +117,6 @@ export function resolveRelativeEpubHref(
   try {
     cleanRel = decodeURIComponent(cleanRel);
   } catch {
-    // keep cleanRel
   }
 
   if (/^(https?:|mailto:|tel:|data:|javascript:)/i.test(cleanRel)) {

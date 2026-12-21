@@ -44,7 +44,6 @@ async function buildMinimalEpub(dcLanguage: string, xhtmlBody: string): Promise<
 }
 
 async function runTests() {
-  // Slice 1: Detects Japanese text from chapter markdown
   {
     const res = detectBookLanguage([
       {
@@ -55,7 +54,6 @@ async function runTests() {
     assert.deepEqual(res, { language: 'Japanese', source: 'text' });
   }
 
-  // Slice 2: Detects extended languages (Dutch, French) even when OPF metadata is wrong
   {
     const dutchRes = detectBookLanguage(
       [
@@ -80,7 +78,6 @@ async function runTests() {
     assert.deepEqual(frenchRes, { language: 'French', source: 'text' });
   }
 
-  // Slice 3: Falls back to normalized <dc:language> when text is too short / image-only, then 'English'
   {
     const metaFallback = detectBookLanguage(
       [{ originalMarkdown: '![cover](cover.jpg)' }],
@@ -94,7 +91,6 @@ async function runTests() {
     );
     assert.deepEqual(defaultFallback, { language: 'English', source: 'fallback' });
 
-    // Regression: footnote slots inside short Japanese text must be stripped cleanly without skewing toward English
     const jpWithSlots = detectBookLanguage(
       [{ originalMarkdown: '東京の街__FN_REF_1-1__を歩く{{TRANSLITFNSLOT:2-1}}。これは日本語の文章__FN_REF_3-2__であり、翻訳テスト__FN_REF_4-1__です{{TRANSLITFNSLOT:5-1}}。' }],
       'en'
@@ -102,11 +98,9 @@ async function runTests() {
     assert.deepEqual(jpWithSlots, { language: 'Japanese', source: 'text' });
   }
 
-  // Seam 2: parseEpub extracts <dc:language> and detects language from EPUB archive
   {
     const epubService = new EpubService();
 
-    // Text detection overrides mismatched <dc:language>
     const frenchBytes = await buildMinimalEpub(
       'en',
       '<p>Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie éteinte, mes yeux se fermaient si vite que je n’avais pas le temps de me dire.</p>'
@@ -115,7 +109,6 @@ async function runTests() {
     assert.equal(frenchParsed.detectedLanguage, 'French');
     assert.equal(frenchParsed.detectedLanguageSource, 'text');
 
-    // Image-only chapter falls back to <dc:language>
     const koreanBytes = await buildMinimalEpub('ko-KR', '<p><img src="page1.png" alt=""/></p>');
     const koreanParsed = await epubService.parseEpub(koreanBytes);
     assert.equal(koreanParsed.detectedLanguage, 'Korean');

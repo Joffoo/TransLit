@@ -26,7 +26,6 @@ const FORBIDDEN_HARDCODED_HEX = [
 function runTests() {
   console.log('--- Running StyleClassifier & Pure Heti Monochrome Verification ---');
 
-  // 1. Realistic fixture modeled on "I Am Not a Robot" CSS & HTML patterns
   const bookCss = `
     .indent { text-indent: 1.5em; margin: 0; }
     .cnab1 { font-size: 1.4em; font-weight: bold; text-align: center; margin-top: 2em; text-indent: 0; }
@@ -40,7 +39,6 @@ function runTests() {
     .italics { font-style: italic; }
   `;
 
-  // Generate noise filler classes to verify rare n=1 styled classes (.centert/.center/.centerb/.centertb/.stickupcap) survive capping
   const noiseCss = Array.from({ length: 30 }, (_, i) => `.plainfiller${i} { margin-top: 0.2em; }`).join('\n');
   const fullCss = `${bookCss}\n${noiseCss}`;
 
@@ -64,15 +62,12 @@ function runTests() {
   const candidates = buildBookStyleCensus([chHtml], [fullCss], 60);
   const candByName = new Map(candidates.map((c) => [c.cls, c]));
 
-  // Neutral body classes should be filtered out
   assert.ok(!candByName.has('indent'), 'Neutral indented body .indent should be excluded from candidates');
 
-  // Rare n=1 styled classes MUST survive prioritization
   for (const rareCls of ['centert', 'center', 'centerb', 'centertb', 'stickupcap', 'copy', 'image_caption', 'italics']) {
     assert.ok(candByName.has(rareCls), `Styled class .${rareCls} must survive census filtering & prioritization`);
   }
 
-  // Cross-class visual run tracking: .centert/.center/.centerb form a 3-line consecutive run
   assert.equal(candByName.get('centert')?.maxConsecutiveRun, 3, 'Expected .centert maxConsecutiveRun === 3');
   assert.equal(candByName.get('center')?.maxConsecutiveRun, 3, 'Expected .center maxConsecutiveRun === 3');
   assert.equal(candByName.get('centerb')?.maxConsecutiveRun, 3, 'Expected .centerb maxConsecutiveRun === 3');
@@ -80,7 +75,6 @@ function runTests() {
 
   console.log('  [OK] buildBookStyleCensus rare-class survival & cross-class run tracking passed');
 
-  // 2. Test deriveLocalStyleRoles (zero-token deterministic fallback)
   const localRoles = deriveLocalStyleRoles(candidates);
   assert.equal(localRoles.centert?.role, 'quote', 'Local role for .centert must be quote');
   assert.equal(localRoles.centert?.align, 'center');
@@ -96,7 +90,6 @@ function runTests() {
   assert.equal(localRoles.italics?.role, 'emphasis', 'Local role for .italics must be emphasis');
   console.log('  [OK] deriveLocalStyleRoles passed');
 
-  // 3. Test parseStyleClassificationResponse normalization, scope safety & JSON unwrapping
   const aiRawResponse = `<think>Analyzing classes carefully...</think>
 \`\`\`json
 {
@@ -122,7 +115,6 @@ function runTests() {
   assert.equal(parsedAiRoles.copy, undefined, 'Invalid role name must be discarded');
   console.log('  [OK] parseStyleClassificationResponse strict validation passed');
 
-  // 4. Test Pure Heti CSS & DOM Mutation integration with BookStyleRoleMap
   const bookStyleRoles: BookStyleRoleMap = {
     centert: { role: 'quote', scope: 'block', align: 'center' },
     center: { role: 'quote', scope: 'block', align: 'center' },
@@ -161,7 +153,6 @@ function runTests() {
     'Pure Heti CSS must suppress duplicate list markers and outer padding for data-translit-list="none"'
   );
 
-  // Extract payload using bookStyleRoles: NO `#` heading prefix on plaque lines or .centertb!
   const engine = new DomMutationEngine();
   const cssProfiles = parseEpubCssProfiles([fullCss]);
   const minimalXhtml = `<?xml version="1.0" encoding="utf-8"?>
@@ -189,7 +180,6 @@ function runTests() {
   assert.ok(!extracted.blocks[4].slottedText.startsWith('#'), '.centerb must NOT extract as heading');
   assert.ok(!extracted.blocks[5].slottedText.startsWith('#'), '.centertb must NOT extract as heading');
 
-  // Verify span purification: dropcap unwrapped, empty decorative span removed, italics span normalized to <i>
   const spanNoiseXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><body>
   <p class="indent"><span class="stickupcap">I</span>t’s <span class="bk"></span><span class="italics">really</span> odd.</p>
@@ -201,7 +191,6 @@ function runTests() {
     'Input purification must drop empty span.bk, unwrap dropcap span, and normalize span.italics -> <i>'
   );
 
-  // 4a. Monolingual with retained inline <span class="stickupcap"> + block role stamping
   const translatedPayloadWithRetainedSpan = [
     '你是我的 AI 吗？',
     '<span class="stickupcap">站</span>在这块牌匾前多少有些奇怪。',
@@ -231,7 +220,6 @@ function runTests() {
   assert.equal(doc.querySelector('p.centertb')?.getAttribute('data-translit-align'), 'center');
   assert.equal(doc.querySelector('p.copy')?.getAttribute('data-translit-role'), 'meta');
 
-  // 4b. Bilingual source_first purifies Western dropcap span out of source payload & renders clean English source
   const bilingualMutated = engine.mutateDomInPlace(minimalXhtml, [
     '你是我的 AI 吗？',
     '站在这块牌匾前多少有些奇怪。',
@@ -267,8 +255,6 @@ function runTests() {
     'Plain Chinese target p.indent should have data-translit-role="body"'
   );
 
-  // 4c. Nested <blockquote><p class="block">...</p></blockquote> must NOT double-stamp quote-line;
-  //     and bold CSS property on .centertb must survive even when AI JSON omits "weight": "bold"
   const aiOmittedWeightRoles: BookStyleRoleMap = {
     block: { role: 'quote', scope: 'block' },
     centertb: { role: 'callout', scope: 'block', align: 'center' }
@@ -308,7 +294,6 @@ function runTests() {
     'p.centertb with CSS font-weight: bold must preserve data-translit-weight="bold" even when AI omits weight'
   );
 
-  // Verify Class-based StyleClassifier wrapper
   const sc = new StyleClassifier();
   const localRes = sc.classifyLocal([chHtml], [fullCss]);
   assert.equal(localRes.roles.centertb?.role, 'callout');

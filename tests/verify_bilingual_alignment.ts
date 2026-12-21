@@ -12,7 +12,6 @@ async function runBilingualTests() {
 
   const epubService = new EpubService();
 
-  // Test 1: Markdown block splitting
   console.log('  Testing splitMarkdownIntoBlocks...');
   const md = `# Chapter 1: The Call
 
@@ -49,7 +48,6 @@ Final paragraph.`;
   assert.equal(blocks[7].type, 'paragraph');
   console.log('  [OK] Markdown block splitting accurate across all block types');
 
-  // Test 2: 1-to-1 paragraph alignment
   console.log('  Testing alignMarkdownBlocks: 1-to-1 match...');
   const sBlocks1 = splitMarkdownIntoBlocks(`# Chapter 1\n\nParagraph one.\n\nParagraph two.`);
   const tBlocks1 = splitMarkdownIntoBlocks(`# 第一章\n\n第一段。\n\n第二段。`);
@@ -64,7 +62,6 @@ Final paragraph.`;
   assert.equal(pairs1[2].targetContent, '第二段。');
   console.log('  [OK] 1-to-1 alignment passed');
 
-  // Test 3: 2-to-1 merge alignment
   console.log('  Testing alignMarkdownBlocks: 2-to-1 merge...');
   const sBlocks2 = splitMarkdownIntoBlocks(`Sentence A.\n\nSentence B.\n\nParagraph three.`);
   const tBlocks2 = splitMarkdownIntoBlocks(`句子A和句子B合在一起。\n\n第三段。`);
@@ -76,7 +73,6 @@ Final paragraph.`;
   assert.equal(pairs2[1].targetContent, '第三段。');
   console.log('  [OK] 2-to-1 merge alignment passed');
 
-  // Test 4: 1-to-2 split alignment
   console.log('  Testing alignMarkdownBlocks: 1-to-2 split...');
   const sBlocks3 = splitMarkdownIntoBlocks(`A very long English paragraph containing two distinct thoughts.\n\nNext paragraph is short.`);
   const tBlocks3 = splitMarkdownIntoBlocks(`这是一个很长的段落，包含第一部分翻译思想。\n\n紧接着是第二部分翻译思想。\n\n下一段很短。`);
@@ -87,7 +83,6 @@ Final paragraph.`;
   assert.equal(pairs3[1].targetContent, '下一段很短。');
   console.log('  [OK] 1-to-2 split alignment passed');
 
-  // Test 5: Image preservation without misalignment
   console.log('  Testing image standalone handling...');
   const sBlocks4 = splitMarkdownIntoBlocks(`![Diagram](diagram.png)\n\nExplanation of diagram.`);
   const tBlocks4 = splitMarkdownIntoBlocks(`图表说明。`);
@@ -98,7 +93,6 @@ Final paragraph.`;
   assert.equal(pairs4[1].targetContent, '图表说明。');
   console.log('  [OK] Standalone image handled cleanly');
 
-  // Test 6: renderChapterEpub3Html in 'source_first' mode
   console.log('  Testing renderChapterEpub3Html source_first...');
   const sourceMd = `# Chapter 1\n\nDavid arrived at the station with his suitcase.\n\nHe checked his ticket__FN_REF_fn-1__.`;
   const targetMd = `# 第一章\n\n大卫提着行李箱到达了车站。\n\n他查看了自己的车票__FN_REF_fn-1__。`;
@@ -129,18 +123,15 @@ Final paragraph.`;
   assert.ok(htmlSourceFirst.includes('David arrived at the station'), 'Expected English text');
   assert.ok(htmlSourceFirst.includes('大卫提着行李箱到达了车站'), 'Expected Chinese text');
 
-  // Check ordering: source should come before target in source_first mode
   const srcIdx = htmlSourceFirst.indexOf('David arrived at the station');
   const tgtIdx = htmlSourceFirst.indexOf('大卫提着行李箱到达了车站');
   assert.ok(srcIdx < tgtIdx, 'In source_first mode, source text must appear before target text');
 
-  // Check footnote popup integration
   assert.ok(htmlSourceFirst.includes('epub:type="noteref"'), 'Expected footnote anchor');
   assert.ok(htmlSourceFirst.includes('footnote-popup'), 'Expected footnote aside');
   assert.ok(htmlSourceFirst.includes('九又四分之三站台'), 'Expected translated footnote text');
   console.log('  [OK] source_first rendering & footnote popup verified');
 
-  // Test 7: renderChapterEpub3Html in 'target_first' mode
   console.log('  Testing renderChapterEpub3Html target_first...');
   const htmlTargetFirst = await epubService.renderChapterEpub3Html(
     targetMd,
@@ -155,7 +146,6 @@ Final paragraph.`;
   assert.ok(tgtIdx2 < srcIdx2, 'In target_first mode, target text must appear before source text');
   console.log('  [OK] target_first ordering verified');
 
-  // Test 8: Full EPUB generation with bilingual CSS
   console.log('  Testing generateEpub with bilingual mode...');
   const dummyZip = new JSZip();
   dummyZip.file('mimetype', 'application/epub+zip');
@@ -215,7 +205,6 @@ Final paragraph.`;
 
   assert.ok(epubBlob.size > 0, 'Blob must not be empty');
 
-  // Inspect generated zip
   const generatedZip = await new JSZip().loadAsync(await epubBlob.arrayBuffer());
   const updatedOpf = await generatedZip.file('OEBPS/content.opf')!.async('string');
   assert.ok(updatedOpf.includes('Test Novel【TransLit-双语-原文在前】'), 'OPF title must reflect bilingual mode');

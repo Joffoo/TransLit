@@ -1018,20 +1018,23 @@ export class AiService {
       ? `GLOSSARY:\n${request.glossaryText.trim()}\n\n`
       : '';
     const hintBlock = request.hintTerms && request.hintTerms.length > 0
-      ? `Pay special attention to translating untranslated or mixed-language terms naturally into ${request.targetLanguage}: ${request.hintTerms.join(', ')}.\n\n`
+      ? `Do NOT leave these terms untranslated in the output; translate them naturally into ${request.targetLanguage}: ${request.hintTerms.join(', ')}.\n\n`
       : '';
 
     const taskPayload = hasSource
-      ? `SOURCE PARAGRAPH TO TRANSLATE:\n${request.sourceParagraph}${
-          request.currentTranslatedParagraph
-            ? `\n\nCURRENT DRAFT (for reference only, fix any untranslated words or markup leaks):\n${request.currentTranslatedParagraph}`
-            : ''
-        }`
+      ? `SOURCE PARAGRAPH TO TRANSLATE:\n${request.sourceParagraph}`
       : `CURRENT PARAGRAPH TO FIX AND TRANSLATE COMPLETELY INTO ${request.targetLanguage}:\n${request.currentTranslatedParagraph || ''}`;
 
-    const prompt = `Translate ONLY the target paragraph into natural, publication-grade ${request.targetLanguage}. Preserve any __FN_REF_*__ footnote slots verbatim. Output ONLY the translated paragraph wrapped in <translation>...</translation> with no extra tags, brackets, or explanations.\n\n${hintBlock}${glossaryBlock}${contextBlock}${taskPayload}`;
+    const retranslateSystemInstruction = `你是一位严谨的出版级文学翻译与审校专家，当前正在执行“单段质检重译”任务。
+核心铁律：
+1. 100% 纯正简体中文：除术语表明确要求保留的专名或既定缩写外，严禁在中文句子中夹杂任何未译的外文单词、副词、形容词或短语，所有普通实词与虚词必须彻底意译融入中文。
+2. 忠实自然：脱离原文语序，准确传达原意，与前后文语境自然衔接。
+3. 占位符与格式：原样保留 __FN_REF_*__、__IMG_*__、__MATH_*__ 等占位符及行内 <b>/<i> 标签；严禁输出 #、> 等 Markdown 块级符号或 [B1] 等块编号。
+4. 仅输出 <translation>...</translation> 包裹的最终译文，不要任何解释。`;
 
-    const result = await this.generate(prompt, request.systemInstruction, 0.2);
+    const prompt = `Translate ONLY the target paragraph into natural, publication-grade ${request.targetLanguage}. Preserve any __FN_REF_*__ or __IMG_*__ slots verbatim. Output ONLY the translated paragraph wrapped in <translation>...</translation> with no extra tags, brackets, or explanations.\n\n${hintBlock}${glossaryBlock}${contextBlock}${taskPayload}`;
+
+    const result = await this.generate(prompt, retranslateSystemInstruction, 0.2);
     const cleaned = stripLeakedProtocolTags(result.translation, request.sourceParagraph).cleanedText;
     const repaired = hasSource
       ? validateAndRepairSlots(request.sourceParagraph, cleaned).repairedText

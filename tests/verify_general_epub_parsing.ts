@@ -11,7 +11,6 @@ import { expandXhtmlSelfClosingTags, parseHtmlDocument, parseXmlDocument } from 
 async function runTests() {
   const engine = new DomMutationEngine();
 
-  // Slice 1 (Seam 1): Mid-paragraph pagebreak spans and empty anchors must be stripped from payloadText
   {
     const xhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
@@ -33,7 +32,6 @@ async function runTests() {
     console.log('[OK] Slice 1: Mid-paragraph pagebreak/empty anchor stripping');
   }
 
-  // Slice 2 (Seam 2): Orphan [^id] without backing definition must NOT emit empty <aside> or noteref links
   {
     const xhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
@@ -67,8 +65,6 @@ async function runTests() {
     console.log('[OK] Slice 2: Orphan [^id] suppressed (no empty <aside> or noteref)');
   }
 
-  // Slice 3 (Seam 3): Chapter-opener body class (margin-top >= 2em, text-indent: 0, normal weight, font-size < 1.15em)
-  // must NOT be added to CSS headingSelectors, while genuine short headings still get data-translit-role="h1~h4"
   {
     const sampleCss = `
       p.CO { font-size: 0.892em; font-weight: normal; margin-top: 5em; text-indent: 0em; text-align: justify; }
@@ -76,7 +72,6 @@ async function runTests() {
     `;
     const generatedCss = buildAdaptiveChineseTypographyCss([sampleCss]);
 
-    // Extract the heading rule block
     const headingRuleMatch = generatedCss.match(/\/\*\s*Semantic Headings & Publisher Pseudo-Headings\s*\*\/\s*([\s\S]*?)\{/);
     assert.ok(headingRuleMatch, 'Expected heading rule block in generated CSS');
     const headingSelectorBlock = headingRuleMatch[1];
@@ -94,7 +89,6 @@ async function runTests() {
       `Expected .CO to remain protected in noIndentClasses (:not(.CO))`
     );
 
-    // Verify DOM node-level stamping still promotes a short centered/large heading while keeping long p.CO as body
     const profiles = parseEpubCssProfiles([sampleCss]);
     const chapterHtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
@@ -113,8 +107,6 @@ async function runTests() {
     console.log('[OK] Slice 3: Body class p.CO not misclassified as heading in CSS or DOM');
   }
 
-  // Slice 4: Self-closing non-void XHTML tags (<script .../>, <style .../>) must NOT swallow <body>,
-  // while foreign <svg><path .../></svg> remains untouched
   {
     const koboXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja" class="vrtl">
@@ -159,7 +151,6 @@ async function runTests() {
     console.log('[OK] Slice 4: Self-closing <script .../> & <style .../> expanded without swallowing <body>');
   }
 
-  // Slice 5: EPUB3 <hgroup> + <span role="doc-pagebreak"/> + display:block heading spans (Why We Click pattern)
   {
     const whyCss = `
       span.CN { font-size: 1.083em; display: block; text-align: center; }
@@ -235,7 +226,6 @@ async function runTests() {
     console.log('[OK] Slice 5: <hgroup> + display:block heading spans (Why We Click pattern)');
   }
 
-  // Slice 6: Life in Perspective <aside><hgroup> & inline display:block span.heading_breakf
   {
     const lipCss = `
       span.heading_breakf { display: block; }
@@ -273,7 +263,6 @@ async function runTests() {
     console.log('[OK] Slice 6: <aside><hgroup> & display:block heading_breakf');
   }
 
-  // Slice 7: Unknown wrapper element containing blocks & symmetric inline tag purification
   {
     const wrapperAndInlineXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
@@ -300,7 +289,6 @@ async function runTests() {
     assert.equal(computeStructuralTreeDiff(wrapperAndInlineXhtml, mutated).diffCount, 0);
     assert.ok(!mutated.includes('&lt;wbr') && !mutated.includes('&lt;pagebreak') && !mutated.includes('&lt;cite'));
 
-    // Output defense-in-depth in sanitizeInlineXhtmlForLeaf: strips leaked HTML shells while preserving literal math/internal brackets
     assert.equal(
       sanitizeInlineXhtmlForLeaf('<hgroup><h1 class="CHAPTER" id="ch2">2 Love at First Sync</h1></hgroup><wbr/>'),
       '2 Love at First Sync'
@@ -314,7 +302,6 @@ async function runTests() {
       'x &lt; y &amp; &lt;internal&gt;'
     );
 
-    // refreshChapterPayloadIfNeeded auto-heals legacy cached chapters containing <hgroup> / <h1>
     const epubService = new EpubService();
     const staleChapter = {
       id: 'ch2',
@@ -330,7 +317,6 @@ async function runTests() {
     console.log('[OK] Slice 7: Unknown block wrapper, inline purification, sanitizer defense, and cache refresh');
   }
 
-  // Slice 8: Strict XML serialization safety for &nbsp; / \u00a0 and HTML5 void tags (<col/>, <wbr/>)
   {
     const nbspAndVoidXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
