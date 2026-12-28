@@ -31,7 +31,7 @@ function buildProxyCorsHeaders(request: Request): Record<string, string> {
   return {
     'access-control-allow-origin': request.headers.get('origin') || '*',
     'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'Content-Type, Authorization, X-Api-Key, X-Target-Url',
+    'access-control-allow-headers': 'Content-Type, Authorization, X-Api-Key, X-Goog-Api-Key, X-Target-Url',
     'access-control-expose-headers': 'x-translit-proxy',
     'access-control-max-age': '86400',
     'vary': 'Origin',
@@ -132,6 +132,11 @@ export async function handleApiProxyRequest(request: Request): Promise<Response>
   const xApiKey = request.headers.get('x-api-key');
   if (xApiKey) {
     forwardHeaders.set('x-api-key', xApiKey);
+  }
+
+  const xGoogApiKey = request.headers.get('x-goog-api-key');
+  if (xGoogApiKey) {
+    forwardHeaders.set('x-goog-api-key', xGoogApiKey);
   }
 
   forwardHeaders.set('accept', request.headers.get('accept') || 'application/json');

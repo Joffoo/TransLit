@@ -72,7 +72,13 @@ async function main() {
       return;
     }
 
-    if (req.headers['authorization'] !== 'Bearer sk-test-valid') {
+    if (req.headers['x-goog-api-key']) {
+      if (req.headers['x-goog-api-key'] !== 'goog-test-valid') {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 401, message: 'Invalid Google API key' } }));
+        return;
+      }
+    } else if (req.headers['authorization'] !== 'Bearer sk-test-valid') {
       res.writeHead(401, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ code: 'INVALID_API_KEY', message: 'Invalid API key' }));
       return;
@@ -122,6 +128,21 @@ async function main() {
       return;
     }
 
+    if (req.method === 'POST' && req.url === '/v1beta/decisions') {
+      const parsed = JSON.parse(rawBody || '{}');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          answers: {
+            ping: { type: 'noul', noul: 0.99, confidence: 0.99 },
+          },
+          usage: { total_input_tokens: 12, total_output_tokens: 0, total_tokens: 12 },
+          model: parsed.model,
+        })
+      );
+      return;
+    }
+
     res.writeHead(404, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found', path: req.url }));
   });
@@ -144,6 +165,11 @@ async function main() {
       assert.equal(
         optRes.headers.get('access-control-allow-origin'),
         'https://translit.joffoo.workers.dev'
+      );
+      const allowHeaders = (optRes.headers.get('access-control-allow-headers') || '').toLowerCase();
+      assert.ok(
+        allowHeaders.includes('x-goog-api-key'),
+        `Expected access-control-allow-headers to include x-goog-api-key, got: ${allowHeaders}`
       );
 
       const delRes = await handleApiProxyRequest(
@@ -247,6 +273,24 @@ async function main() {
       assert.equal(pagesRes.headers.get('access-control-expose-headers'), 'x-translit-proxy');
       const pagesData = await pagesRes.json();
       assert.equal(pagesData.data.length, 2);
+
+      const googProxyRes = await handleApiProxyRequest(
+        new Request('https://translit.joffoo.workers.dev/__api_proxy', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://translit.joffoo.workers.dev',
+            'Content-Type': 'application/json',
+            'x-goog-api-key': 'goog-test-valid',
+            'X-Target-Url': `${upstreamOrigin}/v1beta/decisions`,
+          },
+          body: JSON.stringify({ model: 'gemini-decision-2', input: 'ping', questions: {} }),
+        })
+      );
+      assert.equal(googProxyRes.status, 200);
+      assert.equal(googProxyRes.headers.get('x-translit-proxy'), '1');
+      const googProxyData = await googProxyRes.json();
+      assert.equal(googProxyData.answers.ping.type, 'noul');
+      assert.equal(googProxyData.model, 'gemini-decision-2');
     }
 
     const originalWindow = (globalThis as any).window;

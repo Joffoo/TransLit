@@ -47,7 +47,7 @@ function attachApiProxyMiddleware(middlewares: {
     const baseHeaders: Record<string, string> = {
       'access-control-allow-origin': (req.headers['origin'] as string) || '*',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
-      'access-control-allow-headers': 'Content-Type, Authorization, X-Api-Key, X-Target-Url',
+      'access-control-allow-headers': 'Content-Type, Authorization, X-Api-Key, X-Goog-Api-Key, X-Target-Url',
       'access-control-expose-headers': 'x-translit-proxy',
       'access-control-max-age': '86400',
       vary: 'Origin',
@@ -121,6 +121,9 @@ function attachApiProxyMiddleware(middlewares: {
     }
     if (req.headers['x-api-key']) {
       forwardHeaders['x-api-key'] = req.headers['x-api-key'] as string;
+    }
+    if (req.headers['x-goog-api-key']) {
+      forwardHeaders['x-goog-api-key'] = req.headers['x-goog-api-key'] as string;
     }
 
     const upstreamAbort = new AbortController();

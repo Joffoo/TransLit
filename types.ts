@@ -147,6 +147,16 @@ export enum AppStatus {
 
 export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
 
+export type DecisionModelProvider = 'gemini-decision-2';
+
+export interface DecisionModelConfig {
+  enabled: boolean;
+  provider: DecisionModelProvider;
+  apiKey: string;
+  modelName: string;
+  baseUrl?: string;
+}
+
 export interface AppConfig {
   apiKey: string;
   baseUrl: string;
@@ -160,6 +170,7 @@ export interface AppConfig {
   useRecommendedPrompts: boolean;
   smartSkip: boolean; // Toggle for skipping non-content pages
   enableGlossary: boolean; // Toggle for terminology system
+  decisionModel?: DecisionModelConfig;
 }
 
 export interface ApiProfile {

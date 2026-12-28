@@ -1,7 +1,9 @@
-import { ApiProfile, ApiProfileStore, AppConfig, ReasoningEffort } from '../types';
+import { ApiProfile, ApiProfileStore, AppConfig, DecisionModelConfig, ReasoningEffort } from '../types';
 
 export const API_PROFILES_STORAGE_KEY = 'translit_api_profiles';
 export const LEGACY_API_CONFIG_STORAGE_KEY = 'translit_api_config';
+export const DECISION_MODEL_STORAGE_KEY = 'translit_decision_model_config';
+export const DEFAULT_DECISION_MODEL_NAME = 'gemini-decision-2';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -291,4 +293,77 @@ export const deleteProfile = (store: ApiProfileStore, id: string): ApiProfileSto
     activeProfileId: nextActiveId,
     profiles: remaining,
   };
+};
+
+const createDefaultDecisionModelConfig = (): DecisionModelConfig => ({
+  enabled: false,
+  provider: 'gemini-decision-2',
+  apiKey: '',
+  modelName: DEFAULT_DECISION_MODEL_NAME,
+  baseUrl: '',
+});
+
+const normalizeDecisionModelConfig = (raw: any): DecisionModelConfig => {
+  if (!raw || typeof raw !== 'object') {
+    return createDefaultDecisionModelConfig();
+  }
+  const modelName =
+    typeof raw.modelName === 'string' && raw.modelName.trim()
+      ? raw.modelName.trim()
+      : DEFAULT_DECISION_MODEL_NAME;
+  return {
+    enabled: Boolean(raw.enabled),
+    provider: 'gemini-decision-2',
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+    modelName,
+    baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
+  };
+};
+
+export const loadDecisionModelConfig = (
+  storage: StorageLike | null = getDefaultStorage()
+): DecisionModelConfig => {
+  if (!storage) {
+    return createDefaultDecisionModelConfig();
+  }
+  const rawStr = storage.getItem(DECISION_MODEL_STORAGE_KEY);
+  if (!rawStr) {
+    return createDefaultDecisionModelConfig();
+  }
+  try {
+    return normalizeDecisionModelConfig(JSON.parse(rawStr));
+  } catch {
+    return createDefaultDecisionModelConfig();
+  }
+};
+
+export const saveDecisionModelConfig = (
+  config: DecisionModelConfig,
+  storage: StorageLike | null = getDefaultStorage()
+): void => {
+  if (!storage) return;
+  const normalized = normalizeDecisionModelConfig(config);
+  try {
+    storage.setItem(DECISION_MODEL_STORAGE_KEY, JSON.stringify(normalized));
+  } catch (e) {
+    console.error('Failed to save decision model config:', e);
+  }
+};
+
+export const hasConfiguredDecisionModel = (
+  configOrStorage: DecisionModelConfig | StorageLike | null = getDefaultStorage()
+): boolean => {
+  const config =
+    configOrStorage && typeof (configOrStorage as StorageLike).getItem === 'function'
+      ? loadDecisionModelConfig(configOrStorage as StorageLike)
+      : configOrStorage === null
+        ? loadDecisionModelConfig(null)
+        : (configOrStorage as DecisionModelConfig);
+  return Boolean(
+    config &&
+      config.enabled &&
+      typeof config.apiKey === 'string' &&
+      config.apiKey.trim().length > 0 &&
+      (typeof config.modelName === 'string' ? config.modelName : DEFAULT_DECISION_MODEL_NAME).trim().length > 0
+  );
 };
