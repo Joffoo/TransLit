@@ -1,9 +1,20 @@
-import { ApiProfile, ApiProfileStore, AppConfig, DecisionModelConfig, ReasoningEffort } from '../types';
+import {
+  ApiProfile,
+  ApiProfileStore,
+  AppConfig,
+  DecisionModelConfig,
+  DecisionModelProfile,
+  DecisionModelProfileStore,
+  DecisionModelProvider,
+  ReasoningEffort
+} from '../types';
 
 export const API_PROFILES_STORAGE_KEY = 'translit_api_profiles';
 export const LEGACY_API_CONFIG_STORAGE_KEY = 'translit_api_config';
+export const DECISION_MODEL_PROFILES_STORAGE_KEY = 'translit_decision_model_profiles';
 export const DECISION_MODEL_STORAGE_KEY = 'translit_decision_model_config';
 export const DEFAULT_DECISION_MODEL_NAME = 'gemini-decision-2';
+export const DEFAULT_JEV_DECISION_MODEL_NAME = 'jev-latest';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -295,11 +306,32 @@ export const deleteProfile = (store: ApiProfileStore, id: string): ApiProfileSto
   };
 };
 
-const createDefaultDecisionModelConfig = (): DecisionModelConfig => ({
+export const normalizeDecisionModelProvider = (val: unknown): DecisionModelProvider => {
+  return val === 'jev' ? 'jev' : 'gemini-decision-2';
+};
+
+export const getDefaultDecisionModelName = (provider: DecisionModelProvider): string => {
+  return provider === 'jev' ? DEFAULT_JEV_DECISION_MODEL_NAME : DEFAULT_DECISION_MODEL_NAME;
+};
+
+export const getDefaultDecisionProfileName = (provider: DecisionModelProvider): string => {
+  return provider === 'jev' ? 'TypeSafe JEV' : 'Google Decision 2';
+};
+
+const generateDecisionProfileId = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `dm_${crypto.randomUUID()}`;
+  }
+  return `dm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+};
+
+const createDefaultDecisionModelConfig = (
+  provider: DecisionModelProvider = 'gemini-decision-2'
+): DecisionModelConfig => ({
   enabled: false,
-  provider: 'gemini-decision-2',
+  provider,
   apiKey: '',
-  modelName: DEFAULT_DECISION_MODEL_NAME,
+  modelName: getDefaultDecisionModelName(provider),
   baseUrl: '',
 });
 
@@ -307,16 +339,296 @@ const normalizeDecisionModelConfig = (raw: any): DecisionModelConfig => {
   if (!raw || typeof raw !== 'object') {
     return createDefaultDecisionModelConfig();
   }
+  const provider = normalizeDecisionModelProvider(raw.provider);
+  const defaultModelName = getDefaultDecisionModelName(provider);
   const modelName =
     typeof raw.modelName === 'string' && raw.modelName.trim()
       ? raw.modelName.trim()
-      : DEFAULT_DECISION_MODEL_NAME;
+      : defaultModelName;
   return {
     enabled: Boolean(raw.enabled),
-    provider: 'gemini-decision-2',
+    provider,
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     modelName,
     baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
+  };
+};
+
+const normalizeDecisionProfile = (raw: any, index: number): DecisionModelProfile | null => {
+  if (!raw || typeof raw !== 'object') return null;
+  const provider = normalizeDecisionModelProvider(raw.provider);
+  const id =
+    typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : generateDecisionProfileId();
+  const fallbackName =
+    index === 0 ? getDefaultDecisionProfileName(provider) : `${getDefaultDecisionProfileName(provider)} ${index + 1}`;
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name : fallbackName;
+  const modelName =
+    typeof raw.modelName === 'string' && raw.modelName.trim()
+      ? raw.modelName.trim()
+      : getDefaultDecisionModelName(provider);
+  return {
+    id,
+    name,
+    provider,
+    baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : '',
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+    modelName,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
+  };
+};
+
+export const getActiveDecisionProfile = (
+  store: DecisionModelProfileStore
+): DecisionModelProfile | null => {
+  if (!store.profiles.length) return null;
+  if (store.activeProfileId) {
+    const found = store.profiles.find((p) => p.id === store.activeProfileId);
+    if (found) return found;
+  }
+  return store.profiles[0] ?? null;
+};
+
+export const getEffectiveDecisionModelConfig = (
+  store: DecisionModelProfileStore
+): DecisionModelConfig => {
+  const active = getActiveDecisionProfile(store);
+  if (!active) {
+    return createDefaultDecisionModelConfig();
+  }
+  return {
+    enabled: Boolean(store.enabled),
+    provider: active.provider,
+    apiKey: active.apiKey,
+    modelName: active.modelName.trim() || getDefaultDecisionModelName(active.provider),
+    baseUrl: active.baseUrl,
+  };
+};
+
+export const saveDecisionModelProfileStore = (
+  store: DecisionModelProfileStore,
+  storage: StorageLike | null = getDefaultStorage()
+): void => {
+  if (!storage) return;
+  const normalizedActiveId =
+    store.activeProfileId && store.profiles.some((p) => p.id === store.activeProfileId)
+      ? store.activeProfileId
+      : store.profiles[0]?.id ?? null;
+
+  const payload: DecisionModelProfileStore = {
+    enabled: Boolean(store.enabled && normalizedActiveId),
+    activeProfileId: normalizedActiveId,
+    profiles: store.profiles,
+  };
+
+  try {
+    storage.setItem(DECISION_MODEL_PROFILES_STORAGE_KEY, JSON.stringify(payload));
+    const effective = getEffectiveDecisionModelConfig(payload);
+    storage.setItem(DECISION_MODEL_STORAGE_KEY, JSON.stringify(effective));
+  } catch (e) {
+    console.error('Failed to save decision model profiles:', e);
+  }
+};
+
+export const hasValidDecisionModelProfileStore = (
+  storage: StorageLike | null = getDefaultStorage()
+): boolean => {
+  if (!storage) return false;
+  const rawStr = storage.getItem(DECISION_MODEL_PROFILES_STORAGE_KEY);
+  if (!rawStr) return false;
+  try {
+    const parsed = JSON.parse(rawStr);
+    return Boolean(parsed && Array.isArray(parsed.profiles));
+  } catch {
+    return false;
+  }
+};
+
+export const loadDecisionModelProfileStore = (
+  storage: StorageLike | null = getDefaultStorage()
+): DecisionModelProfileStore => {
+  if (!storage) {
+    return { enabled: false, activeProfileId: null, profiles: [] };
+  }
+
+  const rawProfilesStr = storage.getItem(DECISION_MODEL_PROFILES_STORAGE_KEY);
+  if (rawProfilesStr) {
+    try {
+      const parsed = JSON.parse(rawProfilesStr);
+      if (parsed && Array.isArray(parsed.profiles)) {
+        const profiles = parsed.profiles
+          .map((item: any, idx: number) => normalizeDecisionProfile(item, idx))
+          .filter((p: DecisionModelProfile | null): p is DecisionModelProfile => p !== null);
+
+        const activeProfileId =
+          typeof parsed.activeProfileId === 'string' &&
+          profiles.some((p) => p.id === parsed.activeProfileId)
+            ? parsed.activeProfileId
+            : profiles[0]?.id ?? null;
+
+        return {
+          enabled: Boolean(parsed.enabled && activeProfileId),
+          activeProfileId,
+          profiles,
+        };
+      }
+    } catch (e) {
+      console.error('Failed to parse saved decision model profiles:', e);
+    }
+  }
+
+  const legacyStr = storage.getItem(DECISION_MODEL_STORAGE_KEY);
+  if (legacyStr) {
+    try {
+      const legacy = normalizeDecisionModelConfig(JSON.parse(legacyStr));
+      const hasLegacyContent = Boolean(
+        legacy.enabled ||
+          legacy.apiKey.trim() ||
+          (legacy.baseUrl && legacy.baseUrl.trim()) ||
+          legacy.provider !== 'gemini-decision-2' ||
+          legacy.modelName !== DEFAULT_DECISION_MODEL_NAME
+      );
+      if (hasLegacyContent) {
+        const migrated: DecisionModelProfile = {
+          id: generateDecisionProfileId(),
+          name: getDefaultDecisionProfileName(legacy.provider),
+          provider: legacy.provider,
+          baseUrl: legacy.baseUrl || '',
+          apiKey: legacy.apiKey,
+          modelName: legacy.modelName,
+          updatedAt: Date.now(),
+        };
+        const migratedStore: DecisionModelProfileStore = {
+          enabled: legacy.enabled,
+          activeProfileId: migrated.id,
+          profiles: [migrated],
+        };
+        saveDecisionModelProfileStore(migratedStore, storage);
+        return migratedStore;
+      }
+    } catch (e) {
+      console.error('Failed to migrate legacy decision model config:', e);
+    }
+  }
+
+  return { enabled: false, activeProfileId: null, profiles: [] };
+};
+
+export const createDecisionProfile = (
+  store: DecisionModelProfileStore,
+  input: Partial<Pick<DecisionModelProfile, 'name' | 'provider' | 'baseUrl' | 'apiKey' | 'modelName'>> = {}
+): { store: DecisionModelProfileStore; profile: DecisionModelProfile } => {
+  const provider = normalizeDecisionModelProvider(input.provider);
+  const existingNames = store.profiles.map((p) => p.name);
+  const name = ensureUniqueName(
+    input.name ?? getDefaultDecisionProfileName(provider),
+    existingNames
+  );
+  const profile: DecisionModelProfile = {
+    id: generateDecisionProfileId(),
+    name,
+    provider,
+    baseUrl: input.baseUrl ?? '',
+    apiKey: input.apiKey ?? '',
+    modelName: input.modelName ?? getDefaultDecisionModelName(provider),
+    updatedAt: Date.now(),
+  };
+  const nextStore: DecisionModelProfileStore = {
+    enabled: true,
+    activeProfileId: profile.id,
+    profiles: [...store.profiles, profile],
+  };
+  return { store: nextStore, profile };
+};
+
+export const updateDecisionProfile = (
+  store: DecisionModelProfileStore,
+  id: string,
+  patch: Partial<Pick<DecisionModelProfile, 'name' | 'provider' | 'baseUrl' | 'apiKey' | 'modelName'>>
+): DecisionModelProfileStore => {
+  let changed = false;
+  const profiles = store.profiles.map((p) => {
+    if (p.id !== id) return p;
+    changed = true;
+    const nextProvider =
+      patch.provider !== undefined ? normalizeDecisionModelProvider(patch.provider) : p.provider;
+    return {
+      ...p,
+      ...patch,
+      provider: nextProvider,
+      updatedAt: Date.now(),
+    };
+  });
+  if (!changed) return store;
+  return {
+    ...store,
+    profiles,
+  };
+};
+
+export const upsertActiveDecisionProfileFromFields = (
+  store: DecisionModelProfileStore,
+  patch: Partial<Pick<DecisionModelProfile, 'name' | 'provider' | 'baseUrl' | 'apiKey' | 'modelName'>>
+): DecisionModelProfileStore => {
+  const active = getActiveDecisionProfile(store);
+  if (!active) {
+    return createDecisionProfile(store, patch).store;
+  }
+  return {
+    ...updateDecisionProfile(store, active.id, patch),
+    enabled: true,
+  };
+};
+
+export const selectDecisionProfile = (
+  store: DecisionModelProfileStore,
+  id: string | null
+): DecisionModelProfileStore => {
+  if (!id || id === 'none') {
+    return {
+      ...store,
+      enabled: false,
+    };
+  }
+  if (!store.profiles.some((p) => p.id === id)) return store;
+  return {
+    ...store,
+    enabled: true,
+    activeProfileId: id,
+  };
+};
+
+export const duplicateDecisionProfile = (
+  store: DecisionModelProfileStore,
+  id: string
+): { store: DecisionModelProfileStore; profile: DecisionModelProfile } | null => {
+  const source = store.profiles.find((p) => p.id === id);
+  if (!source) return null;
+  return createDecisionProfile(store, {
+    name: `${source.name} (副本)`,
+    provider: source.provider,
+    baseUrl: source.baseUrl,
+    apiKey: source.apiKey,
+    modelName: source.modelName,
+  });
+};
+
+export const deleteDecisionProfile = (
+  store: DecisionModelProfileStore,
+  id: string
+): DecisionModelProfileStore => {
+  const idx = store.profiles.findIndex((p) => p.id === id);
+  if (idx === -1) return store;
+  const remaining = store.profiles.filter((p) => p.id !== id);
+  let nextActiveId = store.activeProfileId;
+  if (store.activeProfileId === id) {
+    const fallback = remaining[idx] ?? remaining[idx - 1] ?? remaining[0] ?? null;
+    nextActiveId = fallback ? fallback.id : null;
+  }
+  return {
+    enabled: Boolean(store.enabled && nextActiveId),
+    activeProfileId: nextActiveId,
+    profiles: remaining,
   };
 };
 
@@ -327,14 +639,17 @@ export const loadDecisionModelConfig = (
     return createDefaultDecisionModelConfig();
   }
   const rawStr = storage.getItem(DECISION_MODEL_STORAGE_KEY);
-  if (!rawStr) {
-    return createDefaultDecisionModelConfig();
+  if (rawStr) {
+    try {
+      return normalizeDecisionModelConfig(JSON.parse(rawStr));
+    } catch {
+      return createDefaultDecisionModelConfig();
+    }
   }
-  try {
-    return normalizeDecisionModelConfig(JSON.parse(rawStr));
-  } catch {
-    return createDefaultDecisionModelConfig();
+  if (hasValidDecisionModelProfileStore(storage)) {
+    return getEffectiveDecisionModelConfig(loadDecisionModelProfileStore(storage));
   }
+  return createDefaultDecisionModelConfig();
 };
 
 export const saveDecisionModelConfig = (
@@ -359,11 +674,14 @@ export const hasConfiguredDecisionModel = (
       : configOrStorage === null
         ? loadDecisionModelConfig(null)
         : (configOrStorage as DecisionModelConfig);
+  const defaultModelName = config
+    ? getDefaultDecisionModelName(normalizeDecisionModelProvider(config.provider))
+    : DEFAULT_DECISION_MODEL_NAME;
   return Boolean(
     config &&
       config.enabled &&
       typeof config.apiKey === 'string' &&
       config.apiKey.trim().length > 0 &&
-      (typeof config.modelName === 'string' ? config.modelName : DEFAULT_DECISION_MODEL_NAME).trim().length > 0
+      (typeof config.modelName === 'string' ? config.modelName : defaultModelName).trim().length > 0
   );
 };

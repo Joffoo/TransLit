@@ -2,116 +2,152 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  font-family: 'Geist', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+:root {
+  --eink-paper: #FFFFFF;
+  --eink-desk: #F5F5F5;
+  --eink-tint: #F2F2F2;
+  --eink-rule: #D9D9D9;
+  --eink-rule-subtle: #E8E8E8;
+  --eink-ink: #0A0A0A;
+  --eink-ink-secondary: #3A3A3A;
+  --eink-ink-muted: #636363;
 }
 
-.font-serif {
-  font-family: 'Lora', Georgia, Cambria, "Times New Roman", Times, serif;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  html,
+  body {
+    background-color: var(--eink-paper);
+    color: var(--eink-ink);
+    font-family: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--eink-ink);
+    outline-offset: 2px;
+  }
 }
 
-.font-mono {
-  font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+.eink-desk-surface {
+  background-color: var(--eink-desk);
 }
 
-/* Elegant Custom Scrollbar */
+.eink-paper-surface {
+  background-color: var(--eink-paper);
+}
+
+/* Crisp E-Ink Scrollbar */
 .custom-scrollbar::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 6px;
+  height: 6px;
 }
 .custom-scrollbar::-webkit-scrollbar-track {
   background: transparent;
-  border-left: 1px solid rgba(0,0,0,0.05);
 }
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: rgba(0, 0, 0, 0.2);
-  border-radius: 0px;
+  background: #BDBDBD;
 }
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(0, 0, 0, 0.5);
+  background: #0A0A0A;
 }
 
-/* Dark mode scrollbar for console */
-.bg-black.custom-scrollbar::-webkit-scrollbar-track,
-.bg-neutral-900.custom-scrollbar::-webkit-scrollbar-track {
-  border-left: 1px solid rgba(255,255,255,0.1);
+.console-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
 }
-.bg-black.custom-scrollbar::-webkit-scrollbar-thumb,
-.bg-neutral-900.custom-scrollbar::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, 0.3);
+.console-scrollbar::-webkit-scrollbar-track {
+  background: #0A0A0A;
 }
-.bg-black.custom-scrollbar::-webkit-scrollbar-thumb:hover,
-.bg-neutral-900.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 255, 255, 0.6);
+.console-scrollbar::-webkit-scrollbar-thumb {
+  background: #404040;
+}
+.console-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #808080;
 }
 
-/* Heti (赫蹏) + W3C CLREQ Chinese Typography for Studio Preview Workbench */
+/* High-Contrast E-Ink Literary Folio Typography */
 .heti-prose {
-  font-family: "Heti Song", "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", "SimSun", "Lora", Georgia, serif;
-  line-break: strict;
-  word-break: normal;
-  overflow-wrap: break-word;
-  hanging-punctuation: allow-end;
-  text-spacing-trim: space-first;
-  text-autospace: normal;
-  -webkit-font-smoothing: antialiased;
-}
-
-.heti-prose p {
-  font-family: "Heti Song", "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", "SimSun", serif;
+  font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", Georgia, serif;
+  color: #0A0A0A;
   text-align: justify;
   text-justify: inter-ideograph;
+  word-break: normal;
+  overflow-wrap: break-word;
   line-break: strict;
   hanging-punctuation: allow-end;
-  text-spacing-trim: space-first;
-  text-autospace: normal;
-  text-indent: 2em;
+  line-height: 1.92;
+  letter-spacing: 0.015em;
 }
-
+.heti-prose p {
+  text-indent: 2em;
+  margin-top: 0;
+  margin-bottom: 0.9em;
+}
+.heti-prose p:has(img:only-child),
+.heti-prose p.no-indent,
+.heti-prose blockquote p,
+.heti-prose li p {
+  text-indent: 0;
+}
 .heti-prose h1,
 .heti-prose h2,
 .heti-prose h3,
 .heti-prose h4 {
-  font-family: "Heti Hei", "PingFang SC", "Source Han Sans CN", "Noto Sans CJK SC", sans-serif;
-  color: #2e5b60;
+  font-family: "Cormorant Garamond", "Noto Serif SC", "Songti SC", Georgia, serif;
   text-indent: 0;
-  line-height: 1.5;
+  text-align: left;
+  color: #0A0A0A;
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  margin-top: 1.85em;
+  margin-bottom: 0.85em;
+  line-height: 1.38;
 }
-
-.heti-prose em,
-.heti-prose i {
-  font-style: normal;
-  font-family: "KaiTi", "STKaiti", "FangSong", "fs2", serif;
-}
-
 .heti-prose blockquote {
+  border-left: 2px solid #0A0A0A;
+  padding-left: 1.25em;
+  margin-left: 0;
+  margin-right: 0;
+  margin-top: 1.3em;
+  margin-bottom: 1.3em;
+  color: #262626;
   font-style: normal;
-  font-family: "KaiTi", "STKaiti", "FangSong", "fs2", serif;
-  color: #412938;
-  border-left: 3px solid #a2906a;
-  background-color: rgba(162, 144, 106, 0.05);
-  padding: 0.5rem 0.9rem;
 }
-
-.heti-prose blockquote p {
-  font-family: inherit;
-  text-indent: 2em;
+.heti-prose img {
+  display: block;
+  margin: 1.6em auto;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid #D9D9D9;
 }
-
-.heti-prose sup,
-.heti-prose sub {
-  line-height: 0;
-  font-size: 0.75em;
-  vertical-align: baseline;
-  position: relative;
+.heti-prose hr {
+  border: 0;
+  border-top: 1px solid #0A0A0A;
+  width: 28%;
+  margin: 2.2em auto;
 }
-
-.heti-prose sup {
-  top: -0.45em;
-}
-
-.heti-prose u {
+.heti-prose a {
+  color: #0A0A0A;
   text-decoration: underline;
-  text-underline-offset: 0.25em;
   text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.heti-prose sup {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 0.72em;
+  color: #0A0A0A;
+  font-weight: 500;
 }

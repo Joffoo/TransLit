@@ -1,10 +1,43 @@
 import React, { useState, DragEvent, ChangeEvent } from 'react';
-import { Upload, FileUp } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 
 interface FileUploadProps {
   onFileSelect: (file: File) => void;
   disabled: boolean;
 }
+
+const FolioEmblem: React.FC = () => (
+  <svg
+    viewBox="0 0 64 56"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    className="w-14 h-12"
+  >
+    <path
+      d="M8 12.5C15.5 12.5 23.5 14.2 31.5 19V47.5C23.8 43 16 41.2 8 41.2V12.5Z"
+      className="stroke-[#0A0A0A] fill-white"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M56 12.5C48.5 12.5 40.5 14.2 32.5 19V47.5C40.2 43 48 41.2 56 41.2V12.5Z"
+      className="stroke-[#0A0A0A] fill-[#F5F5F5]"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+    />
+    <line x1="14" y1="22" x2="25" y2="23.5" stroke="#737373" strokeWidth="1.1" />
+    <line x1="14" y1="27.5" x2="25" y2="29" stroke="#737373" strokeWidth="1.1" />
+    <line x1="14" y1="33" x2="22" y2="34" stroke="#737373" strokeWidth="1.1" />
+    <path
+      d="M32 19V38.5L36.5 43"
+      className="stroke-[#0A0A0A]"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
 
 const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
   const [isDragging, setIsDragging] = useState(false);
@@ -75,14 +108,32 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`border border-dashed rounded-none transition-colors group ${
+      className={`relative flex-1 flex flex-col justify-center group border transition-colors duration-100 ${
         disabled
-          ? 'opacity-50 cursor-not-allowed border-neutral-300 bg-neutral-50'
+          ? 'opacity-50 cursor-not-allowed border-[#D9D9D9] bg-[#F5F5F5]'
           : isDragging
-            ? 'border-black bg-neutral-100 ring-1 ring-black'
-            : 'border-black hover:bg-neutral-50 bg-white'
+            ? 'border-[#0A0A0A] border-2 bg-[#F5F5F5]'
+            : 'border-[#0A0A0A] bg-white hover:bg-[#FAFAFA]'
       }`}
     >
+      {/* Crisp monochrome printmaker tombo registration corners */}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-4 left-4 w-3 h-3 border-t border-l border-[#0A0A0A]"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-4 right-4 w-3 h-3 border-t border-r border-[#0A0A0A]"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-4 left-4 w-3 h-3 border-b border-l border-[#0A0A0A]"
+      />
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute bottom-4 right-4 w-3 h-3 border-b border-r border-[#0A0A0A]"
+      />
+
       <input
         type="file"
         accept=".epub"
@@ -91,37 +142,34 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
         className="hidden"
         id="epub-upload"
       />
+
       <label
         htmlFor="epub-upload"
-        className={`flex flex-col items-center justify-center text-center w-full p-8 md:p-10 gap-4 ${
+        className={`flex-1 flex flex-col items-center justify-center text-center w-full px-8 py-14 md:px-10 md:py-16 gap-6 ${
           disabled ? 'cursor-not-allowed' : 'cursor-pointer'
         }`}
       >
-        <div
-          className={`w-14 h-14 border border-black rounded-none flex items-center justify-center shrink-0 transition-colors ${
-            isDragging
-              ? 'bg-black text-white'
-              : 'bg-white text-black group-hover:bg-black group-hover:text-white'
-          }`}
-        >
-          {isDragging ? <FileUp className="w-7 h-7" /> : <Upload className="w-7 h-7" />}
-        </div>
+        <FolioEmblem />
 
-        <div className="space-y-1">
-          <h3 className="font-mono uppercase tracking-widest text-base font-bold text-black">
-            {isDragging ? '释放立即上传' : '上传 EPUB 电子书'}
+        <div className="space-y-2 max-w-xs">
+          <h3 className="font-serif text-2xl font-semibold tracking-wide text-[#0A0A0A]">
+            {isDragging ? '释放以上传' : '上传 EPUB 电子书'}
           </h3>
-          <p className="text-xs text-neutral-500">
-            {isDragging ? '松开鼠标开始解析' : '点击选择或拖拽本地 .epub 文件到此处'}
+          <p className="text-[13px] leading-relaxed text-[#404040]">
+            拖拽或点击选择本地 .epub 文件
           </p>
         </div>
 
-        <span className="px-4 py-2 bg-black text-white text-xs font-mono font-bold uppercase tracking-wider group-hover:bg-neutral-800 transition-colors">
-          选择本地 .epub 文件
+        <span className="inline-flex items-center gap-2 px-6 py-2.5 bg-[#0A0A0A] text-white text-[13px] font-medium tracking-wide group-hover:bg-[#262626] transition-colors duration-100 whitespace-nowrap">
+          <span>选择文件</span>
+          <ArrowUpRight className="w-3.5 h-3.5" />
         </span>
 
         {error && (
-          <p className="text-xs text-white font-mono bg-black px-3 py-1 border border-black">
+          <p
+            role="alert"
+            className="text-xs font-medium text-[#0A0A0A] bg-[#F2F2F2] border border-[#0A0A0A] px-3.5 py-1.5"
+          >
             {error}
           </p>
         )}

@@ -60,7 +60,7 @@ function renderHighlightedParagraph(text: string, terms: string[]) {
     return (
       <mark
         key={idx}
-        className="bg-amber-200 text-black px-1 py-0.5 font-mono font-bold border border-amber-500/60"
+        className="bg-[#E6E6E6] text-[#0A0A0A] px-1 py-0.5 font-mono text-[13px] font-semibold border-b-2 border-[#0A0A0A]"
       >
         {part}
       </mark>
@@ -165,12 +165,13 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
 
   if (!hasTranslatedContent) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-10 text-center bg-neutral-50 text-neutral-500">
-        <CheckCircle2 className="w-8 h-8 mb-3 text-neutral-400" />
-        <p className="text-sm font-mono font-bold text-neutral-700">尚无可检查的译文内容</p>
-        <p className="text-xs font-mono mt-1">
-          完成至少一个章节的翻译后，系统会自动扫描残留标记、句中夹生词与漏翻段落。
-        </p>
+      <div className="flex-1 flex flex-col items-center justify-center p-12 text-center bg-white">
+        <div className="max-w-md space-y-3">
+          <h3 className="font-serif text-2xl font-semibold text-[#0A0A0A]">尚无可检查的译文内容</h3>
+          <p className="text-[13px] leading-relaxed text-[#404040]">
+            完成至少一个章节的翻译后，系统将自动扫描残留协议标记、句中夹生外文词与疑似漏翻段落。
+          </p>
+        </div>
       </div>
     );
   }
@@ -178,81 +179,90 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
   const activeDecisionLabel = decisionModelName || 'gemini-decision-2';
 
   return (
-    <div className="flex-1 bg-neutral-50 p-4 md:p-6">
-      <div className="max-w-4xl mx-auto space-y-4">
-        <div className="bg-white border border-black p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-              <span className="font-bold text-black">质量检查报告</span>
+    <div className="flex-1 bg-[#F5F5F5] px-4 py-6 md:px-8 md:py-9">
+      <div className="max-w-4xl mx-auto space-y-6">
+        {/* Editorial Report Header */}
+        <section className="bg-white border border-[#0A0A0A] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-2 min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h2 className="font-serif text-xl font-semibold text-[#0A0A0A]">译文校对报告</h2>
+              <span className="text-[#767676]" aria-hidden="true">·</span>
               {summary.decisionModelUsed ? (
-                <span className="px-2 py-0.5 bg-neutral-900 text-white font-bold">
+                <span className="text-xs font-semibold text-[#0A0A0A] tabular-nums">
                   决策模型 ({activeDecisionLabel}) 已复核：确认 {summary.totalIssues} 处 · 自动放行 {clearedIssues.length} 处
                 </span>
               ) : (
-                <span
-                  className={`px-2 py-0.5 border font-bold ${
-                    summary.totalIssues === 0
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                      : 'bg-amber-50 border-amber-300 text-amber-900'
-                  }`}
-                >
+                <span className="text-xs font-semibold text-[#0A0A0A] tabular-nums">
                   {isDecisionModelConfigured
                     ? `本地规则回退：${summary.totalIssues} 处疑似`
                     : `本地规则初筛：${summary.totalIssues} 处疑似（待人工复核）`}
                 </span>
               )}
             </div>
-            <p className="text-xs text-neutral-600">
+            <p className="text-[13px] leading-relaxed text-[#404040]">
               {summary.decisionModelUsed
-                ? `已由 ${activeDecisionLabel} 自动完成语义复核，剔除正文术语、引号例词及专有名词误报，仅保留真实待修片段。`
+                ? `已由 ${activeDecisionLabel} 完成语义复核，滤除正文术语、引号例词及专有名词误报，仅保留真实待修片段。`
                 : isDecisionModelConfigured
                   ? '辅助决策模型暂未返回结果或正在复核，当前展示本地规则初筛结果。'
-                  : '当前未配置辅助决策模型：使用现有本地规则初筛。配置后可自动滤除合理术语与专名误报。'}
+                  : '当前未配置辅助决策模型，采用本地规则初筛。配置后可自动滤除合理术语与专名误报。'}
             </p>
           </div>
           {onOpenSettings && (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="px-3 py-1.5 border border-black bg-white hover:bg-neutral-100 text-xs font-mono font-bold text-black shrink-0"
+              className="px-4 py-2 border border-[#0A0A0A] bg-white hover:bg-[#F2F2F2] text-xs font-medium text-[#0A0A0A] transition-colors shrink-0 whitespace-nowrap"
             >
               {isDecisionModelConfigured ? '决策模型设置' : '配置决策模型'}
             </button>
           )}
-        </div>
+        </section>
 
-        <div className="bg-white border border-neutral-300 p-4 flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+        {/* Summary Metrics & Filter Controls */}
+        <section className="bg-white border border-[#D9D9D9] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E5E5E5]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
               {summary.totalIssues === 0 ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-300 font-bold">
+                <span className="inline-flex items-center gap-1.5 text-[#0A0A0A] font-semibold">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  未发现待处理异常
+                  <span>未发现待处理异常</span>
                 </span>
               ) : (
                 <>
-                  <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-300 text-neutral-800">
+                  <span className="font-mono font-semibold text-[#0A0A0A]">
                     总计 {summary.totalIssues} 处
                   </span>
                   {summary.protocolLeakCount > 0 && (
-                    <span className="px-2 py-0.5 bg-red-50 border border-red-300 text-red-700 font-bold">
-                      标记残留 {summary.protocolLeakCount}
-                    </span>
+                    <>
+                      <span className="text-[#999999]" aria-hidden="true">/</span>
+                      <span className="text-[#0A0A0A] font-semibold">
+                        标记残留 {summary.protocolLeakCount}
+                      </span>
+                    </>
                   )}
                   {summary.untranslatedCount > 0 && (
-                    <span className="px-2 py-0.5 bg-red-50 border border-red-300 text-red-700 font-bold">
-                      疑似漏翻 {summary.untranslatedCount}
-                    </span>
+                    <>
+                      <span className="text-[#999999]" aria-hidden="true">/</span>
+                      <span className="text-[#0A0A0A] font-semibold">
+                        疑似漏翻 {summary.untranslatedCount}
+                      </span>
+                    </>
                   )}
                   {summary.mixedInlineCount > 0 && (
-                    <span className="px-2 py-0.5 bg-amber-50 border border-amber-300 text-amber-800 font-bold">
-                      句中夹生 {summary.mixedInlineCount}
-                    </span>
+                    <>
+                      <span className="text-[#999999]" aria-hidden="true">/</span>
+                      <span className="text-[#3A3A3A] font-medium">
+                        句中夹生 {summary.mixedInlineCount}
+                      </span>
+                    </>
                   )}
                   {summary.corruptedCharCount > 0 && (
-                    <span className="px-2 py-0.5 bg-red-50 border border-red-300 text-red-700 font-bold">
-                      乱码 {summary.corruptedCharCount}
-                    </span>
+                    <>
+                      <span className="text-[#999999]" aria-hidden="true">/</span>
+                      <span className="text-[#0A0A0A] font-semibold">
+                        乱码 {summary.corruptedCharCount}
+                      </span>
+                    </>
                   )}
                 </>
               )}
@@ -264,14 +274,14 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
                   type="button"
                   disabled={isBusy || isBatchCleaning || isBatchRetranslating}
                   onClick={handleBatchClean}
-                  className="px-3 py-1.5 text-xs font-mono font-bold bg-black text-white hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1.5"
+                  className="px-3.5 py-1.5 text-xs font-medium bg-[#0A0A0A] text-white hover:bg-[#262626] disabled:opacity-40 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   {isBatchCleaning ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Wand2 className="w-3.5 h-3.5" />
                   )}
-                  一键清理全部标记 ({summary.autoCleanableCount})
+                  <span>一键清理全部标记 ({summary.autoCleanableCount})</span>
                 </button>
               )}
               {retranslateableIssues.length > 0 && (
@@ -279,76 +289,83 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
                   type="button"
                   disabled={isBusy || isBatchRetranslating || isBatchCleaning}
                   onClick={handleBatchRetranslate}
-                  className="px-3 py-1.5 text-xs font-mono font-bold bg-white text-black border border-black hover:bg-neutral-100 disabled:opacity-40 flex items-center gap-1.5"
+                  className="px-3.5 py-1.5 text-xs font-medium bg-white text-[#0A0A0A] border border-[#0A0A0A] hover:bg-[#F2F2F2] disabled:opacity-40 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   {isBatchRetranslating ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
                     <Sparkles className="w-3.5 h-3.5" />
                   )}
-                  一键重译全部 ({retranslateableIssues.length})
+                  <span>一键重译全部 ({retranslateableIssues.length})</span>
                 </button>
               )}
               {(ignoredTermCount > 0 || ignoredIssueCount > 0) && (
                 <button
                   type="button"
                   onClick={onResetIgnores}
-                  className="px-2.5 py-1.5 text-xs font-mono text-neutral-600 border border-neutral-300 hover:text-black hover:border-black flex items-center gap-1"
+                  className="px-3 py-1.5 text-xs text-[#3A3A3A] border border-[#BDBDBD] hover:text-[#0A0A0A] hover:border-[#0A0A0A] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  恢复已忽略 ({ignoredTermCount + ignoredIssueCount})
+                  <span>恢复已忽略 ({ignoredTermCount + ignoredIssueCount})</span>
                 </button>
               )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
-              {(['all', 'protocol_tag_leak', 'mixed_inline_word', 'untranslated_segment', 'corrupted_char'] as const).map(
-                (kind) => {
-                  const count =
-                    kind === 'all'
-                      ? summary.totalIssues
-                      : kind === 'protocol_tag_leak'
-                        ? summary.protocolLeakCount
-                        : kind === 'mixed_inline_word'
-                          ? summary.mixedInlineCount
-                          : kind === 'untranslated_segment'
-                            ? summary.untranslatedCount
-                            : summary.corruptedCharCount;
-                  const label = kind === 'all' ? '全部' : KIND_LABELS[kind];
-                  const active = filterKind === kind;
-                  return (
-                    <button
-                      key={kind}
-                      type="button"
-                      onClick={() => setFilterKind(kind)}
-                      className={`px-2.5 py-1 border transition-colors ${
-                        active
-                          ? 'bg-black text-white border-black font-bold'
-                          : 'bg-white text-neutral-600 border-neutral-300 hover:text-black'
-                      }`}
-                    >
-                      {label} ({count})
-                    </button>
-                  );
-                }
-              )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 border border-[#D9D9D9] bg-[#F5F5F5] p-0.5">
+              {(
+                [
+                  'all',
+                  'protocol_tag_leak',
+                  'mixed_inline_word',
+                  'untranslated_segment',
+                  'corrupted_char'
+                ] as const
+              ).map((kind) => {
+                const count =
+                  kind === 'all'
+                    ? summary.totalIssues
+                    : kind === 'protocol_tag_leak'
+                      ? summary.protocolLeakCount
+                      : kind === 'mixed_inline_word'
+                        ? summary.mixedInlineCount
+                        : kind === 'untranslated_segment'
+                          ? summary.untranslatedCount
+                          : summary.corruptedCharCount;
+                const label = kind === 'all' ? '全部' : KIND_LABELS[kind];
+                const active = filterKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => setFilterKind(kind)}
+                    className={`px-3 py-1 text-xs tabular-nums transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#0A0A0A] text-white font-medium'
+                        : 'text-[#404040] hover:text-[#0A0A0A]'
+                    }`}
+                  >
+                    {label} ({count})
+                  </button>
+                );
+              })}
             </div>
-            <span className="text-[11px] font-mono text-neutral-500">
-              修改实时保存，不自动打包；全部修完后再点右上角「导出电子书」即可。
+            <span className="text-xs text-[#636363]">
+              修改实时保存；全部校毕后点击右上角「导出电子书」即可重新成册。
             </span>
           </div>
-        </div>
+        </section>
 
-        <div className="space-y-3">
+        {/* Issue Galley Cards */}
+        <div className="space-y-4">
           {filteredIssues.length === 0 ? (
-            <div className="bg-white border border-neutral-300 p-8 text-center">
-              <CheckCircle2 className="w-8 h-8 mx-auto mb-2 text-emerald-600" />
-              <p className="text-sm font-mono font-bold text-black">
+            <div className="bg-white border border-[#D9D9D9] p-12 text-center space-y-2">
+              <CheckCircle2 className="w-7 h-7 mx-auto text-[#0A0A0A] stroke-[1.5]" />
+              <p className="font-serif text-lg font-semibold text-[#0A0A0A]">
                 {summary.totalIssues === 0 ? '全书译文质检通过' : '当前筛选分类下无异常项'}
               </p>
-              <p className="text-xs font-mono text-neutral-500 mt-1">
+              <p className="text-xs text-[#636363]">
                 未检出残留协议标记、疑似整段漏翻或句中夹生外文词。
               </p>
             </div>
@@ -357,39 +374,39 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
               const isEditing = editingIssueId === issue.id;
               const isItemBusy = busyIssueId === issue.id || isBatchRetranslating || isBatchCleaning;
               return (
-                <div
+                <article
                   key={issue.id}
-                  className="bg-white border border-neutral-300 p-4 flex flex-col gap-3"
+                  className="bg-white border border-[#D9D9D9] p-5 flex flex-col gap-4"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 pb-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
-                      <span
-                        className={`px-1.5 py-0.5 font-bold border inline-flex items-center gap-1 ${
-                          issue.severity === 'error'
-                            ? 'bg-red-50 text-red-700 border-red-300'
-                            : 'bg-amber-50 text-amber-800 border-amber-300'
-                        }`}
-                      >
-                        <AlertTriangle className="w-3 h-3" />
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E5E5] pb-3">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#0A0A0A]">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         <span>{KIND_LABELS[issue.kind]}</span>
                       </span>
+                      <span className="text-[#8C8C8C]" aria-hidden="true">·</span>
                       <button
                         type="button"
                         onClick={() => onJumpToChapter(issue.chapterIndex)}
-                        className="font-bold text-black hover:underline text-left"
+                        className="font-medium text-[#0A0A0A] underline underline-offset-4 decoration-[#0A0A0A] hover:opacity-70 text-left transition-opacity"
                       >
                         {issue.chapterTitle} · 第 {issue.paragraphIndex + 1} 段
                       </button>
-                      <span className="text-neutral-500">{issue.reason}</span>
+                      <span className="text-[#8C8C8C]" aria-hidden="true">·</span>
+                      <span className="text-[#404040]">{issue.reason}</span>
                       {issue.decisionReason === '已人工撤销放行' && (
-                        <span className="px-1.5 py-0.5 bg-neutral-100 border border-neutral-400 text-black font-bold">
-                          已人工撤销放行
-                        </span>
+                        <>
+                          <span className="text-[#8C8C8C]" aria-hidden="true">·</span>
+                          <span className="text-[#0A0A0A] font-semibold">已人工撤销放行</span>
+                        </>
                       )}
                       {issue.decisionConfidence !== undefined && (
-                        <span className="px-1.5 py-0.5 bg-neutral-100 border border-neutral-300 text-neutral-700">
-                          置信度 {Math.round(issue.decisionConfidence * 100)}%
-                        </span>
+                        <>
+                          <span className="text-[#8C8C8C]" aria-hidden="true">·</span>
+                          <span className="font-mono text-[#636363] tabular-nums">
+                            置信度 {Math.round(issue.decisionConfidence * 100)}%
+                          </span>
+                        </>
                       )}
                     </div>
 
@@ -399,63 +416,63 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
                           type="button"
                           disabled={isBusy || isItemBusy}
                           onClick={() => handleSingleClean(issue)}
-                          className="px-2.5 py-1 text-xs font-mono font-bold bg-black text-white hover:bg-neutral-800 disabled:opacity-40 flex items-center gap-1"
+                          className="px-3 py-1.5 text-xs font-medium bg-[#0A0A0A] text-white hover:bg-[#262626] disabled:opacity-40 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                         >
                           {busyIssueId === issue.id ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <Wand2 className="w-3 h-3" />
                           )}
-                          清理标记
+                          <span>清理标记</span>
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={isBusy || isItemBusy}
                         onClick={() => handleSingleRetranslate(issue)}
-                        className="px-2.5 py-1 text-xs font-mono font-bold bg-white text-black border border-black hover:bg-neutral-100 disabled:opacity-40 flex items-center gap-1"
+                        className="px-3 py-1.5 text-xs font-medium bg-white text-[#0A0A0A] border border-[#0A0A0A] hover:bg-[#F2F2F2] disabled:opacity-40 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         {busyIssueId === issue.id ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Sparkles className="w-3 h-3" />
                         )}
-                        重译此段
+                        <span>重译此段</span>
                       </button>
                       <button
                         type="button"
                         disabled={isItemBusy}
                         onClick={() => (isEditing ? setEditingIssueId(null) : handleStartEdit(issue))}
-                        className="px-2.5 py-1 text-xs font-mono text-neutral-700 border border-neutral-300 hover:border-black hover:text-black flex items-center gap-1"
+                        className="px-2.5 py-1.5 text-xs text-[#3A3A3A] border border-[#BDBDBD] hover:border-[#0A0A0A] hover:text-[#0A0A0A] inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                       >
                         {isEditing ? <X className="w-3 h-3" /> : <Edit3 className="w-3 h-3" />}
-                        {isEditing ? '取消' : '编辑'}
+                        <span>{isEditing ? '取消' : '编辑'}</span>
                       </button>
                       <button
                         type="button"
                         disabled={isItemBusy}
                         onClick={() => onIgnoreIssue(issue)}
-                        className="px-2 py-1 text-xs font-mono text-neutral-500 border border-neutral-300 hover:border-black hover:text-black flex items-center gap-1"
+                        className="px-2.5 py-1.5 text-xs text-[#636363] border border-[#D9D9D9] hover:border-[#0A0A0A] hover:text-[#0A0A0A] inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                       >
                         <EyeOff className="w-3 h-3" />
-                        忽略
+                        <span>忽略</span>
                       </button>
                     </div>
                   </div>
 
                   {isEditing ? (
-                    <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-3">
                       <textarea
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
                         rows={4}
-                        className="w-full border border-black p-2.5 text-sm leading-relaxed font-sans focus:outline-none"
+                        className="w-full border border-[#0A0A0A] bg-white p-3.5 text-[15px] leading-relaxed font-serif text-[#0A0A0A] focus:outline-none"
                       />
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => setEditingIssueId(null)}
-                          className="px-3 py-1 text-xs font-mono border border-neutral-300 text-neutral-600 hover:text-black"
+                          className="px-3.5 py-1.5 text-xs border border-[#BDBDBD] text-[#3A3A3A] hover:text-[#0A0A0A] hover:border-[#0A0A0A] transition-colors"
                         >
                           取消
                         </button>
@@ -463,27 +480,27 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
                           type="button"
                           disabled={isItemBusy}
                           onClick={() => handleSaveEdit(issue)}
-                          className="px-3 py-1 text-xs font-mono font-bold bg-black text-white hover:bg-neutral-800 disabled:opacity-40"
+                          className="px-4 py-1.5 text-xs font-medium bg-[#0A0A0A] text-white hover:bg-[#262626] disabled:opacity-40 transition-colors"
                         >
                           保存修改
                         </button>
                       </div>
                     </div>
                   ) : (
-                    <div className="text-sm leading-relaxed text-neutral-900 whitespace-pre-wrap">
+                    <div className="text-[15px] font-serif leading-[1.88] text-[#0A0A0A] whitespace-pre-wrap">
                       {renderHighlightedParagraph(issue.translatedParagraph, issue.matchedTerms)}
                     </div>
                   )}
 
                   {issue.kind === 'mixed_inline_word' && issue.matchedTerms.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-neutral-500">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#636363]">
                       <span>若属本书刻意保留词，可放行：</span>
                       {issue.matchedTerms.map((term) => (
                         <button
                           key={term}
                           type="button"
                           onClick={() => onIgnoreTerm(term)}
-                          className="px-1.5 py-0.5 border border-neutral-300 bg-neutral-50 text-neutral-700 hover:border-black hover:text-black"
+                          className="px-2 py-0.5 border border-[#BDBDBD] bg-[#F5F5F5] text-[#0A0A0A] hover:border-[#0A0A0A] hover:bg-[#EBEBEB] font-mono text-[11px] transition-colors"
                         >
                           放行「{term}」
                         </button>
@@ -492,52 +509,59 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
                   )}
 
                   {issue.sourceParagraph && (
-                    <details className="text-xs font-mono text-neutral-600 bg-neutral-50 border border-neutral-200 p-2">
-                      <summary className="cursor-pointer select-none font-bold text-neutral-700">
+                    <details className="text-xs text-[#3A3A3A] bg-[#F5F5F5] border border-[#D9D9D9] px-3.5 py-2.5">
+                      <summary className="cursor-pointer select-none font-medium text-[#0A0A0A]">
                         查看对应原文段落
                       </summary>
-                      <p className="mt-2 whitespace-pre-wrap leading-relaxed font-sans text-neutral-700">
+                      <p className="mt-2.5 whitespace-pre-wrap leading-relaxed font-serif text-[13.5px] text-[#3A3A3A]">
                         {issue.sourceParagraph}
                       </p>
                     </details>
                   )}
-                </div>
+                </article>
               );
             })
           )}
         </div>
 
+        {/* Cleared Issues Ledger */}
         {clearedIssues.length > 0 && (
-          <details className="bg-white border border-neutral-300 p-4 text-xs">
-            <summary className="cursor-pointer font-mono font-bold text-neutral-700 select-none">
+          <details className="bg-white border border-[#D9D9D9] p-5 text-xs">
+            <summary className="cursor-pointer font-medium text-[#0A0A0A] select-none tabular-nums">
               决策模型已自动放行 ({clearedIssues.length})
             </summary>
-            <div className="mt-3 pt-3 border-t border-neutral-200 divide-y divide-neutral-100">
+            <div className="mt-4 pt-3 border-t border-[#E5E5E5] divide-y divide-[#E8E8E8]">
               {clearedIssues.map((item) => (
                 <div
                   key={item.id}
-                  className="py-2.5 flex flex-wrap items-start justify-between gap-3"
+                  className="py-3 flex flex-wrap items-start justify-between gap-4"
                 >
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 font-mono">
-                      <span className="font-bold text-black">
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-medium text-[#0A0A0A]">
                         {item.chapterTitle} · 第 {item.paragraphIndex + 1} 段
                       </span>
                       {item.matchedTerms.length > 0 && (
-                        <span className="px-1.5 py-0.5 bg-neutral-100 border border-neutral-200 text-neutral-700">
-                          {item.matchedTerms.slice(0, 4).join('、')}
-                        </span>
+                        <>
+                          <span className="text-[#8C8C8C]" aria-hidden="true">·</span>
+                          <span className="font-mono text-[#3A3A3A]">
+                            {item.matchedTerms.slice(0, 4).join('、')}
+                          </span>
+                        </>
                       )}
                       {item.decisionReason && (
-                        <span className="text-emerald-700">{item.decisionReason}</span>
+                        <>
+                          <span className="text-[#8C8C8C]" aria-hidden="true">·</span>
+                          <span className="text-[#0A0A0A] font-medium">{item.decisionReason}</span>
+                        </>
                       )}
                       {item.decisionConfidence !== undefined && (
-                        <span className="text-neutral-500">
+                        <span className="font-mono text-[#636363] tabular-nums">
                           ({Math.round(item.decisionConfidence * 100)}%)
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-neutral-600 line-clamp-2">
+                    <p className="text-[13px] font-serif text-[#404040] line-clamp-2 leading-relaxed">
                       {item.translatedParagraph}
                     </p>
                   </div>
@@ -545,7 +569,7 @@ export const QualityAuditPanel: React.FC<QualityAuditPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onRestoreClearedIssue(item)}
-                      className="px-2.5 py-1 border border-neutral-300 hover:border-black bg-white text-black font-mono shrink-0"
+                      className="px-3 py-1 border border-[#0A0A0A] bg-white hover:bg-[#F2F2F2] text-[#0A0A0A] transition-colors shrink-0"
                     >
                       撤销放行
                     </button>

@@ -8,7 +8,32 @@ export default {
     "./utils/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
-    extend: {},
+    extend: {
+      fontFamily: {
+        sans: ['"Plus Jakarta Sans"', '"Noto Sans SC"', 'system-ui', '-apple-system', 'sans-serif'],
+        serif: ['"Cormorant Garamond"', '"Noto Serif SC"', '"Songti SC"', 'Georgia', 'serif'],
+        mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
+      },
+      colors: {
+        paper: {
+          DEFAULT: '#FFFFFF',
+          desk: '#F5F5F5',
+          tint: '#F2F2F2',
+          active: '#EBEBEB',
+        },
+        ink: {
+          DEFAULT: '#0A0A0A',
+          secondary: '#3A3A3A',
+          muted: '#636363',
+          subtle: '#767676',
+        },
+        rule: {
+          DEFAULT: '#D9D9D9',
+          subtle: '#E8E8E8',
+          strong: '#0A0A0A',
+        },
+      },
+    },
   },
   plugins: [],
 };

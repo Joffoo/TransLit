@@ -31,7 +31,7 @@ import {
   Minimize2
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
-import FileUpload from './components/FileUpload';
+import LandingAtelier from './components/LandingAtelier';
 import SettingsPanel from './components/SettingsPanel';
 import { QualityAuditPanel } from './components/QualityAuditPanel';
 import {
@@ -1714,7 +1714,9 @@ const App: React.FC = () => {
       : 'API：未配置';
 
   const isDecisionConfigured = hasConfiguredDecisionModel(config.decisionModel);
-  const decisionModelName = config.decisionModel?.modelName || 'gemini-decision-2';
+  const decisionModelName =
+    config.decisionModel?.modelName ||
+    (config.decisionModel?.provider === 'jev' ? 'jev-latest' : 'gemini-decision-2');
 
   const strategyLabel = config.enableProofreading
     ? '两步翻译'
@@ -1747,34 +1749,28 @@ const App: React.FC = () => {
 
   const renderExportDropdownMenu = () =>
     isDownloadDropdownOpen && (
-      <div className="absolute right-0 mt-1 w-60 bg-white border border-black shadow-lg z-50 py-1 font-mono text-xs divide-y divide-neutral-100">
+      <div className="absolute right-0 mt-1.5 w-64 bg-white border border-[#0A0A0A] z-50 py-1.5 text-xs divide-y divide-[#E5E5E5]">
         {[
           { wereadMode: true, title: '微信读书专版', recommended: true },
           { wereadMode: false, title: '通用电子版', recommended: false }
         ].map((group) => {
           const groupVariants = EXPORT_VARIANTS.filter((v) => v.wereadMode === group.wereadMode);
           return (
-            <div key={group.title}>
-              <div
-                className={`px-3 py-1.5 bg-neutral-100 text-[10px] font-bold uppercase tracking-wider flex items-center justify-between ${
-                  group.recommended ? 'text-teal-900' : 'text-neutral-600'
-                }`}
-              >
-                <span>{group.title}</span>
+            <div key={group.title} className="py-1 first:pt-0">
+              <div className="px-4 py-1.5 text-[11px] flex items-center justify-between text-[#595959]">
+                <span className="font-medium text-[#3A3A3A]">{group.title}</span>
                 {group.recommended && (
-                  <span className="text-[9px] bg-teal-800 text-white px-1.5 py-0.5 rounded-none font-bold">
+                  <span className="text-[10px] font-medium text-[#0A0A0A] tracking-wider">
                     推荐
                   </span>
                 )}
               </div>
-              {groupVariants.map((variant, idx) => (
+              {groupVariants.map((variant) => (
                 <button
                   key={`${variant.wereadMode}-${variant.mode}`}
                   type="button"
                   onClick={() => handleDownloadWithMode(variant.mode, variant.wereadMode)}
-                  className={`w-full text-left px-4 py-2 hover:bg-neutral-100 transition-colors font-medium text-black ${
-                    idx < groupVariants.length - 1 ? 'border-b border-neutral-100' : ''
-                  }`}
+                  className="w-full text-left px-4 py-2 hover:bg-[#F5F5F5] transition-colors text-[#0A0A0A]"
                 >
                   {variant.label}
                 </button>
@@ -1782,20 +1778,21 @@ const App: React.FC = () => {
             </div>
           );
         })}
-        <div>
+        <div className="pt-1">
           <button
             type="button"
             onClick={handleDownloadAllZip}
-            className="w-full text-left px-4 py-2 hover:bg-neutral-100 transition-colors font-bold text-black"
+            className="w-full text-left px-4 py-2.5 hover:bg-[#F5F5F5] transition-colors font-medium text-[#0A0A0A] flex items-center justify-between"
           >
-            打包下载全 6 版本 (.zip)
+            <span>打包下载全 6 版本 (.zip)</span>
+            <Download className="w-3.5 h-3.5 text-[#595959]" />
           </button>
         </div>
       </div>
     );
 
   return (
-    <div className="flex flex-col h-full bg-white text-black overflow-hidden">
+    <div className="flex flex-col h-full bg-[#F5F5F5] text-[#0A0A0A] overflow-hidden">
       <input
         id="missing-zip-input"
         data-testid="missing-zip-input"
@@ -1807,126 +1804,52 @@ const App: React.FC = () => {
       />
 
       {!currentFile ? (
-        <div className="relative flex-1 flex flex-col min-h-0 bg-white">
-          <header className="h-14 px-4 md:px-6 bg-white border-b border-black flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
-              <img src={logoUrl} alt="TransLit Logo" className="w-8 h-8 object-contain shrink-0" />
-              <div className="min-w-0">
-                <div className="font-mono text-sm font-bold tracking-widest uppercase text-black leading-none">
-                  TRANSLIT
-                </div>
-                <div className="font-mono text-[11px] text-neutral-500 truncate mt-1">
-                  电子书 AI 翻译与排版引擎
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => openSettings('api')}
-              aria-label="打开 API 与模型设置"
-              className="h-9 px-3 border border-black bg-white hover:bg-neutral-100 text-xs font-mono font-bold text-black inline-flex items-center gap-2 shrink-0 max-w-[60%] transition-colors"
-            >
-              <span
-                className={`w-2 h-2 shrink-0 ${config.apiKey ? 'bg-emerald-600' : 'bg-neutral-400'}`}
-              />
-              <span className="truncate">{apiStatusLabel}</span>
-              <Settings className="w-3.5 h-3.5 text-neutral-700 shrink-0" />
-            </button>
-          </header>
-
-          {exportNotification && (
-            <div
-              className={`px-4 md:px-6 py-2.5 flex items-center justify-between text-xs font-mono shrink-0 ${
-                exportNotification.type === 'error'
-                  ? 'bg-red-50 text-red-900 border-b border-red-300'
-                  : exportNotification.type === 'success'
-                    ? 'bg-emerald-50 text-emerald-900 border-b border-emerald-300'
-                    : 'bg-neutral-100 text-neutral-900 border-b border-neutral-300'
-              }`}
-            >
-              <span>{exportNotification.message}</span>
-              <button
-                type="button"
-                onClick={() => setExportNotification(null)}
-                className="text-neutral-500 hover:text-black p-1"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <div
-            aria-hidden="true"
-            className="absolute inset-x-0 top-14 bottom-0 overflow-hidden pointer-events-none flex items-center justify-center"
-          >
-            <img src={logoUrl} alt="" className="w-[440px] h-[440px] opacity-[0.03] select-none" />
-          </div>
-
-          <main className="relative flex-1 overflow-y-auto flex flex-col items-center justify-center p-4 sm:p-6 md:p-10 bg-neutral-50/40">
-            <div className="w-full max-w-[620px] space-y-5">
-              <FileUpload onFileSelect={handleFileSelect} disabled={isWorking} />
-
-              <div className="bg-white border border-neutral-300 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5 text-neutral-700 font-mono">
-                  <span className="font-bold text-black">当前配置：</span>
-                  <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200">
-                    {sourceLanguageSummaryLabel}
-                  </span>
-                  <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200">
-                    {strategyLabel}
-                  </span>
-                  {config.enableGlossary && (
-                    <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200">
-                      术语库
-                    </span>
-                  )}
-                  {config.smartSkip && (
-                    <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200">
-                      智能跳页
-                    </span>
-                  )}
-                  <span className="px-2 py-0.5 bg-neutral-100 border border-neutral-200">
-                    {isDecisionConfigured ? `决策模型：${decisionModelName}` : '决策模型：未配置'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openSettings('prefs')}
-                  className="font-mono font-bold text-black hover:underline shrink-0 inline-flex items-center gap-1"
-                >
-                  <span>调整设置</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          </main>
-        </div>
+        <LandingAtelier
+          apiConfigured={Boolean(config.apiKey)}
+          apiStatusLabel={apiStatusLabel}
+          sourceLanguageSummaryLabel={sourceLanguageSummaryLabel}
+          strategyLabel={strategyLabel}
+          enableGlossary={config.enableGlossary}
+          smartSkip={config.smartSkip}
+          isDecisionConfigured={isDecisionConfigured}
+          decisionModelName={decisionModelName}
+          isWorking={isWorking}
+          exportNotification={exportNotification}
+          onDismissNotification={() => setExportNotification(null)}
+          onOpenSettings={openSettings}
+          onFileSelect={handleFileSelect}
+        />
       ) : (
-        <div className="flex-1 flex flex-col min-h-0 bg-white">
-          <header className="px-3 md:px-5 py-2.5 bg-white border-b border-black flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <img src={logoUrl} alt="TransLit Logo" className="w-7 h-7 object-contain shrink-0" />
+        <div className="flex-1 flex flex-col min-h-0 bg-[#F5F5F5]">
+          {/* Workspace Top Bar */}
+          <header className="h-14 px-4 md:px-6 bg-white border-b border-[#0A0A0A] flex items-center justify-between gap-4 shrink-0 z-20">
+            {/* Zone 1: Book Title & Switch */}
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={logoUrl}
+                alt="TransLit Logo"
+                className="w-6 h-6 object-contain shrink-0 opacity-90"
+              />
               <span
-                className="font-mono text-xs font-bold text-black uppercase tracking-wider truncate max-w-[130px] sm:max-w-[200px]"
+                className="font-serif text-[17px] font-medium text-[#0A0A0A] truncate max-w-[140px] sm:max-w-[240px]"
                 title={currentFile.name}
               >
                 {currentFile.name.replace(/\.epub$/i, '')}
               </span>
               {!isWorking &&
                 (showConfirmReset ? (
-                  <div className="flex items-center gap-1 bg-white border border-black px-1.5 py-0.5 text-[11px] font-mono shrink-0">
+                  <div className="flex items-center gap-1.5 border border-[#BDBDBD] bg-[#F5F5F5] px-2 py-0.5 text-[11px] shrink-0">
                     <button
                       type="button"
                       onClick={handleReset}
-                      className="px-1.5 py-0.5 bg-black text-white font-bold"
+                      className="px-2 py-0.5 bg-[#0A0A0A] text-white font-medium hover:bg-[#0A0A0A] transition-colors whitespace-nowrap"
                     >
                       确认换书
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowConfirmReset(false)}
-                      className="px-1.5 py-0.5 text-neutral-600 hover:text-black"
+                      className="px-1.5 py-0.5 text-[#3A3A3A] hover:text-[#0A0A0A] whitespace-nowrap"
                     >
                       取消
                     </button>
@@ -1935,29 +1858,33 @@ const App: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => (hasTranslatedContent ? setShowConfirmReset(true) : handleReset())}
-                    className="px-2 py-1 border border-neutral-300 hover:border-black bg-white text-xs text-neutral-700 hover:text-black shrink-0 transition-colors"
+                    className="px-2.5 py-1 border border-[#CCCCCC] hover:border-[#0A0A0A] bg-white text-xs text-[#3A3A3A] hover:text-[#0A0A0A] shrink-0 transition-colors whitespace-nowrap"
                   >
                     换书
                   </button>
                 ))}
               {restoredSession && status !== AppStatus.TRANSLATING && (
-                <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 bg-neutral-100 border border-black text-[10px] font-mono font-bold text-black shrink-0">
-                  已恢复进度
+                <span className="hidden xl:inline text-[11px] text-[#595959] shrink-0 whitespace-nowrap">
+                  · 已恢复进度
                 </span>
               )}
             </div>
 
-            <nav className="hidden md:flex items-center border border-neutral-300 bg-neutral-50 p-0.5 gap-0.5">
+            {/* Zone 2: Editorial Underline Workspace Tabs */}
+            <nav
+              aria-label="工作区视图切换"
+              className="hidden md:flex items-center h-full gap-7 text-[13px]"
+            >
               <button
                 type="button"
                 onClick={() => setViewMode('preview')}
-                className={`px-3 py-1.5 text-xs font-mono transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                className={`h-full border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   viewMode === 'preview'
-                    ? 'bg-black text-white font-bold'
-                    : 'text-neutral-600 hover:text-black'
+                    ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                    : 'border-transparent text-[#595959] hover:text-[#0A0A0A]'
                 }`}
               >
-                <BookOpen className="w-3.5 h-3.5" />
+                <BookOpen className="w-3.5 h-3.5 stroke-[1.75]" />
                 <span>排版预览</span>
               </button>
 
@@ -1965,53 +1892,51 @@ const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setViewMode('glossary')}
-                  className={`px-3 py-1.5 text-xs font-mono transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`h-full border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
                     viewMode === 'glossary'
-                      ? 'bg-black text-white font-bold'
-                      : 'text-neutral-600 hover:text-black'
+                      ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                      : 'border-transparent text-[#595959] hover:text-[#0A0A0A]'
                   }`}
                 >
-                  <Tag className="w-3.5 h-3.5" />
+                  <Tag className="w-3.5 h-3.5 stroke-[1.75]" />
                   <span>全书术语库 ({glossaryEntries.length})</span>
                 </button>
               )}
+
               <button
                 type="button"
                 onClick={() => setViewMode('audit')}
-                className={`px-3 py-1.5 text-xs font-mono transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                className={`h-full border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
                   viewMode === 'audit'
-                    ? 'bg-black text-white font-bold'
-                    : 'text-neutral-600 hover:text-black'
+                    ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                    : 'border-transparent text-[#595959] hover:text-[#0A0A0A]'
                 }`}
               >
-                <FileCheck className="w-3.5 h-3.5" />
+                <FileCheck className="w-3.5 h-3.5 stroke-[1.75]" />
                 <span>质量检查</span>
                 {hasTranslatedContent && (
                   <span
-                    className={`px-1.5 py-0.2 text-[10px] font-bold ${
+                    className={`font-mono text-[11px] font-medium ${
                       qualityAuditSummary.totalIssues === 0
-                        ? viewMode === 'audit'
-                          ? 'bg-emerald-500 text-white'
-                          : 'bg-emerald-100 text-emerald-700'
-                        : viewMode === 'audit'
-                          ? 'bg-amber-400 text-black'
-                          : 'bg-amber-100 text-amber-800'
+                        ? 'text-[#0A0A0A]'
+                        : 'text-[#0A0A0A]'
                     }`}
                   >
-                    {qualityAuditSummary.totalIssues}
+                    ({qualityAuditSummary.totalIssues})
                   </span>
                 )}
               </button>
             </nav>
 
-            <div className="flex items-center gap-2 shrink-0 relative">
+            {/* Zone 3: Settings & Primary Action */}
+            <div className="flex items-center gap-2.5 shrink-0 relative">
               <button
                 type="button"
                 onClick={() => openSettings('api')}
                 aria-label="设置"
-                className="h-9 px-2.5 sm:px-3 border border-neutral-300 hover:border-black bg-white text-xs font-mono font-bold text-black inline-flex items-center gap-1.5 transition-colors"
+                className="h-9 px-3 border border-[#BDBDBD] hover:border-[#0A0A0A] bg-white hover:bg-[#F5F5F5] text-xs font-medium text-[#0A0A0A] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
-                <Settings className="w-3.5 h-3.5" />
+                <Settings className="w-3.5 h-3.5 text-[#3A3A3A]" />
                 <span className="hidden sm:inline">设置</span>
               </button>
 
@@ -2019,7 +1944,7 @@ const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={handlePause}
-                  className="h-9 px-3.5 bg-white hover:bg-black text-black hover:text-white border border-black text-xs font-mono font-bold tracking-wider inline-flex items-center gap-1.5 transition-colors"
+                  className="h-9 px-4 bg-white hover:bg-[#0A0A0A] text-[#0A0A0A] hover:text-white border border-[#0A0A0A] text-xs font-medium tracking-wide inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                 >
                   <Pause className="w-3.5 h-3.5" />
                   <span>暂停翻译</span>
@@ -2028,7 +1953,7 @@ const App: React.FC = () => {
                 <button
                   type="button"
                   disabled
-                  className="h-9 px-3.5 bg-black text-white border border-black text-xs font-mono font-bold tracking-wider inline-flex items-center gap-1.5 opacity-60 cursor-not-allowed"
+                  className="h-9 px-4 bg-[#0A0A0A] text-white text-xs font-medium tracking-wide inline-flex items-center gap-1.5 opacity-60 cursor-not-allowed whitespace-nowrap shrink-0"
                 >
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>正在打包...</span>
@@ -2036,11 +1961,11 @@ const App: React.FC = () => {
               ) : (
                 <div className="relative" ref={downloadDropdownRef}>
                   {isReadyToExport ? (
-                    <div className="inline-flex h-9 border border-black divide-x divide-neutral-700 bg-black">
+                    <div className="inline-flex h-9 bg-[#0A0A0A] divide-x divide-[#FFFFFF]/20">
                       <button
                         type="button"
                         onClick={handleDownloadAllZip}
-                        className="h-full px-3.5 bg-black hover:bg-neutral-800 text-white text-xs font-mono font-bold tracking-wider inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="h-full px-4 bg-[#0A0A0A] hover:bg-[#262626] text-white text-xs font-medium tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>导出电子书</span>
@@ -2049,17 +1974,17 @@ const App: React.FC = () => {
                         type="button"
                         onClick={() => setIsDownloadDropdownOpen((prev) => !prev)}
                         aria-label="选择导出版本"
-                        className="h-full px-2 bg-black hover:bg-neutral-800 text-white flex items-center justify-center"
+                        className="h-full px-2.5 bg-[#0A0A0A] hover:bg-[#262626] text-white flex items-center justify-center transition-colors"
                       >
                         <ChevronDown className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   ) : hasTranslatedContent || downloadUrl ? (
-                    <div className="inline-flex h-9 border border-black divide-x divide-neutral-700 bg-black">
+                    <div className="inline-flex h-9 bg-[#0A0A0A] divide-x divide-[#FFFFFF]/20">
                       <button
                         type="button"
                         onClick={handleMainActionClick}
-                        className="h-full px-3.5 bg-black hover:bg-neutral-800 text-white text-xs font-mono font-bold tracking-wider inline-flex items-center gap-1.5 whitespace-nowrap"
+                        className="h-full px-4 bg-[#0A0A0A] hover:bg-[#262626] text-white text-xs font-medium tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
                         <span>{actionText}</span>
@@ -2069,7 +1994,7 @@ const App: React.FC = () => {
                         onClick={() => setIsDownloadDropdownOpen((prev) => !prev)}
                         aria-label="选择导出版本"
                         title="导出当前进度"
-                        className="h-full px-2 bg-black hover:bg-neutral-800 text-white flex items-center justify-center"
+                        className="h-full px-2.5 bg-[#0A0A0A] hover:bg-[#262626] text-white flex items-center justify-center transition-colors"
                       >
                         <ChevronDown className="w-3.5 h-3.5" />
                       </button>
@@ -2078,7 +2003,7 @@ const App: React.FC = () => {
                     <button
                       type="button"
                       onClick={handleMainActionClick}
-                      className="h-9 px-3.5 bg-black hover:bg-neutral-800 text-white border border-black text-xs font-mono font-bold tracking-wider inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="h-9 px-4 bg-[#0A0A0A] hover:bg-[#262626] text-white text-xs font-medium tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
                       <span>{actionText}</span>
@@ -2091,21 +2016,32 @@ const App: React.FC = () => {
             </div>
           </header>
 
-          <div className="flex md:hidden items-center gap-1 px-3 py-2 bg-neutral-50 border-b border-neutral-300 overflow-x-auto whitespace-nowrap shrink-0">
+          {/* Mobile Secondary View Navigation */}
+          <div className="flex md:hidden items-center gap-4 px-4 bg-[#F5F5F5] border-b border-[#D9D9D9] overflow-x-auto whitespace-nowrap shrink-0">
             <button
               type="button"
-              onClick={() => setViewMode('preview')}
-              className={`px-2.5 py-1 text-xs font-mono shrink-0 ${
-                viewMode === 'preview' ? 'bg-black text-white font-bold' : 'text-neutral-600'
+              onClick={() => {
+                setViewMode('preview');
+                setIsRailExpanded(false);
+              }}
+              className={`py-2.5 border-b-2 text-xs shrink-0 transition-colors ${
+                viewMode === 'preview' && !isRailExpanded
+                  ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                  : 'border-transparent text-[#595959]'
               }`}
             >
               排版预览
             </button>
             <button
               type="button"
-              onClick={() => setIsRailExpanded((prev) => !prev)}
-              className={`px-2.5 py-1 text-xs font-mono shrink-0 ${
-                isRailExpanded ? 'bg-black text-white font-bold' : 'text-neutral-600'
+              onClick={() => {
+                setViewMode('preview');
+                setIsRailExpanded((prev) => !prev);
+              }}
+              className={`py-2.5 border-b-2 text-xs shrink-0 tabular-nums transition-colors ${
+                isRailExpanded
+                  ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                  : 'border-transparent text-[#595959]'
               }`}
             >
               目录 ({chapters.length})
@@ -2114,8 +2050,10 @@ const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setViewMode('glossary')}
-                className={`px-2.5 py-1 text-xs font-mono shrink-0 ${
-                  viewMode === 'glossary' ? 'bg-black text-white font-bold' : 'text-neutral-600'
+                className={`py-2.5 border-b-2 text-xs shrink-0 tabular-nums transition-colors ${
+                  viewMode === 'glossary'
+                    ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                    : 'border-transparent text-[#595959]'
                 }`}
               >
                 术语 ({glossaryEntries.length})
@@ -2124,26 +2062,29 @@ const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setViewMode('audit')}
-              className={`px-2.5 py-1 text-xs font-mono shrink-0 inline-flex items-center gap-1 ${
-                viewMode === 'audit' ? 'bg-black text-white font-bold' : 'text-neutral-600'
+              className={`py-2.5 border-b-2 text-xs shrink-0 inline-flex items-center gap-1 tabular-nums transition-colors ${
+                viewMode === 'audit'
+                  ? 'border-[#0A0A0A] text-[#0A0A0A] font-medium'
+                  : 'border-transparent text-[#595959]'
               }`}
             >
               <span>质检</span>
               {hasTranslatedContent && (
-                <span className="px-1 bg-amber-100 text-amber-900 font-bold">
-                  {qualityAuditSummary.totalIssues}
+                <span className="font-mono text-[11px] text-[#0A0A0A]">
+                  ({qualityAuditSummary.totalIssues})
                 </span>
               )}
             </button>
           </div>
 
+          {/* Missing ZIP Restoration Banner */}
           {isMissingZip && (
-            <div className="bg-amber-50 border-b border-amber-300 px-4 md:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-amber-900 shrink-0">
+            <div className="bg-[#F5F5F5] border-b border-[#0A0A0A] px-4 md:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-[#262626] shrink-0">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <AlertTriangle className="w-4 h-4 text-[#3A3A3A] shrink-0" />
                 <span>当前为恢复的历史翻译进度。打包 EPUB 需要原始文件以保留内嵌图片与原书排版：</span>
               </div>
-              <label className="cursor-pointer bg-black text-white px-3 py-1.5 hover:bg-neutral-800 transition-colors uppercase font-bold text-[11px] shrink-0">
+              <label className="cursor-pointer bg-[#0A0A0A] text-white px-3.5 py-1.5 hover:bg-[#262626] transition-colors font-medium text-[11px] shrink-0">
                 选取原始 EPUB 并自动导出
                 <input
                   id="banner-missing-zip-input"
@@ -2157,32 +2098,33 @@ const App: React.FC = () => {
             </div>
           )}
 
+          {/* Export Status Notification */}
           {exportNotification && (
             <div
-              className={`px-4 md:px-6 py-2.5 flex items-center justify-between text-xs font-mono shrink-0 ${
+              className={`px-4 md:px-6 py-2.5 flex items-center justify-between text-xs shrink-0 border-b ${
                 exportNotification.type === 'error'
-                  ? 'bg-red-50 text-red-900 border-b border-red-300'
+                  ? 'bg-[#0A0A0A]/8 text-[#0A0A0A] border-[#0A0A0A]/25'
                   : exportNotification.type === 'success'
-                    ? 'bg-emerald-50 text-emerald-900 border-b border-emerald-300'
-                    : 'bg-neutral-100 text-neutral-900 border-b border-neutral-300'
+                    ? 'bg-[#0A0A0A]/8 text-[#0A0A0A] border-[#0A0A0A]/25'
+                    : 'bg-[#F0F0F0] text-[#0A0A0A] border-[#D9D9D9]'
               }`}
             >
-              <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 {exportNotification.type === 'error' ? (
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <AlertTriangle className="w-4 h-4 text-[#0A0A0A] shrink-0" />
                 ) : exportNotification.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-[#0A0A0A] shrink-0" />
                 ) : (
-                  <Loader2 className="w-4 h-4 animate-spin text-neutral-600 shrink-0" />
+                  <Loader2 className="w-4 h-4 animate-spin text-[#3A3A3A] shrink-0" />
                 )}
                 <span className="font-medium">{exportNotification.message}</span>
                 {exportNotification.downloadUrl && (
                   <a
                     href={exportNotification.downloadUrl}
                     download={exportNotification.fileName || 'book.epub'}
-                    className="ml-2 px-3 py-1 bg-black hover:bg-neutral-800 text-white font-bold text-[11px] uppercase tracking-wider inline-flex items-center gap-1.5 transition-colors shrink-0"
+                    className="ml-1 px-3 py-1 bg-[#0A0A0A] hover:bg-[#262626] text-white font-medium text-[11px] inline-flex items-center gap-1.5 transition-colors shrink-0"
                   >
-                    <Download className="w-3.5 h-3.5 text-white" />
+                    <Download className="w-3.5 h-3.5" />
                     <span>点此直接保存文件</span>
                   </a>
                 )}
@@ -2190,20 +2132,22 @@ const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setExportNotification(null)}
-                className="text-neutral-500 hover:text-black p-1 cursor-pointer"
+                aria-label="关闭导出提示"
+                className="text-[#595959] hover:text-[#0A0A0A] p-1 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
+          {/* Paused / Error Notice Ribbon */}
           {(status === AppStatus.PAUSED || status === AppStatus.ERROR) && (
-            <div className="bg-neutral-100 border-b border-neutral-300 px-4 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-black shrink-0">
+            <div className="bg-[#F0F0F0] border-b border-[#D4D4D4] px-4 md:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#3A3A3A] shrink-0">
               <div className="flex items-center gap-2">
                 {status === AppStatus.ERROR ? (
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#0A0A0A] shrink-0" />
                 ) : (
-                  <Info className="w-4 h-4 text-black shrink-0" />
+                  <Info className="w-3.5 h-3.5 text-[#0A0A0A] shrink-0" />
                 )}
                 <span>
                   {status === AppStatus.PAUSED
@@ -2214,46 +2158,56 @@ const App: React.FC = () => {
             </div>
           )}
 
+          {/* Main Workspace Area */}
           <main className="relative flex-1 flex flex-row min-h-0 overflow-hidden">
             {viewMode === 'preview' ? (
               chapters.length === 0 ? (
-                <div className="flex-1 bg-neutral-50 flex flex-col items-center justify-center p-8 text-center">
-                  <div className="w-12 h-12 bg-white border border-neutral-300 flex items-center justify-center mb-3 text-neutral-400">
+                <div className="flex-1 eink-desk-surface flex flex-col items-center justify-center p-10 text-center gap-4">
+                  <div className="w-12 h-12 bg-white border border-[#D9D9D9] flex items-center justify-center text-[#595959]">
                     <BookOpen className="w-5 h-5 stroke-[1.5]" />
                   </div>
-                  <p className="font-mono text-xs text-neutral-400 uppercase tracking-widest">
-                    等待解析章节
+                  <p className="font-serif text-sm text-[#595959] tracking-widest">
+                    正在解析章节结构...
                   </p>
                 </div>
               ) : (
-                <div className={`${isRailExpanded && isRailOpen ? 'hidden md:flex' : 'flex'} flex-1 min-h-0 overflow-hidden`}>
+                <div
+                  className={`${
+                    isRailExpanded && isRailOpen ? 'hidden md:flex' : 'flex'
+                  } flex-1 min-h-0 overflow-hidden`}
+                >
+                  {/* Compact Chapter Table of Contents Rail */}
                   {isRailOpen && !isRailExpanded && (
-                    <aside className="hidden md:flex w-64 shrink-0 border-r border-neutral-300 bg-neutral-50/50 flex-col min-h-0">
-                      <div className="p-4 border-b border-neutral-300 bg-white space-y-2 shrink-0">
-                        <div className="flex items-center justify-between text-xs font-mono">
-                          <span className="text-neutral-600">全书进度</span>
-                          <span className="font-bold text-black">
-                            {Math.round(progress)}% ({doneChapterCount}/{chapters.length} 章)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setIsRailExpanded(true)}
-                            aria-label="展开章节目录管理"
-                            title="展开章节目录管理"
-                            className="p-1 border border-neutral-300 hover:border-black bg-white text-black"
-                          >
-                            <Maximize2 className="w-3 h-3" />
-                          </button>
+                    <aside className="hidden md:flex w-72 shrink-0 border-r border-[#D9D9D9] bg-[#F5F5F5] flex-col min-h-0">
+                      <div className="px-5 py-4 border-b border-[#D9D9D9] bg-white space-y-2.5 shrink-0">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-[#595959]">全书进度</span>
+                          <div className="flex items-center gap-2.5">
+                            <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
+                              {Math.round(progress)}% ({doneChapterCount}/{chapters.length} 章)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setIsRailExpanded(true)}
+                              aria-label="展开章节目录管理"
+                              title="展开章节目录管理"
+                              className="p-1.5 border border-[#CCCCCC] hover:border-[#0A0A0A] bg-white text-[#3A3A3A] hover:text-[#0A0A0A] transition-colors"
+                            >
+                              <Maximize2 className="w-3 h-3" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="h-1.5 bg-neutral-200 w-full overflow-hidden">
+                        <div className="h-[2px] bg-[#D9D9D9] w-full overflow-hidden">
                           <div
-                            className="h-full bg-black transition-all duration-300"
+                            className={`h-full transition-all duration-300 ${
+                              progress >= 100 ? 'bg-[#0A0A0A]' : 'bg-[#0A0A0A]'
+                            }`}
                             style={{ width: `${Math.min(100, progress)}%` }}
                           />
                         </div>
                       </div>
 
-                      <div className="flex-1 p-2 space-y-1 overflow-y-auto custom-scrollbar text-xs">
+                      <div className="flex-1 px-2.5 py-3 space-y-0.5 overflow-y-auto custom-scrollbar text-xs">
                         {chapters.map((ch, idx) => {
                           const isFn = isFootnoteSourceChapter(ch);
                           const isNav = isNavDocumentChapter(ch);
@@ -2276,26 +2230,39 @@ const App: React.FC = () => {
                               key={ch.id}
                               type="button"
                               onClick={() => setSelectedChapterIndex(idx)}
-                              className={`w-full text-left px-3 py-2 border flex items-center justify-between gap-2 transition-colors ${
+                              className={`w-full text-left px-3 py-2.5 border flex items-baseline justify-between gap-2.5 transition-colors duration-150 ${
                                 isActive
-                                  ? 'border-black bg-white text-black font-bold'
-                                  : 'border-transparent hover:border-neutral-300 text-neutral-700'
+                                  ? 'border-[#BDBDBD] bg-white text-[#0A0A0A] font-medium'
+                                  : 'border-transparent hover:bg-[#F0F0F0] text-[#3A3A3A]'
                               }`}
                             >
-                              <span className="truncate">
-                                {idx + 1}. {ch.title || ch.fileName}
-                              </span>
+                              <div className="flex items-baseline gap-2.5 min-w-0">
+                                <span
+                                  className={`font-mono text-[10.5px] tabular-nums shrink-0 ${
+                                    isActive ? 'text-[#0A0A0A]' : 'text-[#737373]'
+                                  }`}
+                                >
+                                  {String(idx + 1).padStart(2, '0')}
+                                </span>
+                                <span
+                                  className={`truncate ${
+                                    isSkip ? 'line-through text-[#6E6E6E]' : ''
+                                  }`}
+                                >
+                                  {ch.title || ch.fileName}
+                                </span>
+                              </div>
                               <span
-                                className={`px-1.5 py-0.5 font-mono text-[10px] shrink-0 ${
+                                className={`font-mono text-[10.5px] shrink-0 ${
                                   isFn
-                                    ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                                    ? 'text-[#3A3A3A]'
                                     : isNav || isRef
-                                      ? 'bg-sky-50 text-sky-900 border border-sky-200'
+                                      ? 'text-[#0A0A0A]'
                                       : isSkip
-                                        ? 'bg-neutral-100 text-neutral-500'
+                                        ? 'text-[#737373]'
                                         : ch.translatedMarkdown
-                                          ? 'text-black font-bold'
-                                          : 'bg-neutral-100 text-neutral-600'
+                                          ? 'text-[#0A0A0A] font-medium'
+                                          : 'text-[#666666]'
                                 }`}
                               >
                                 {badgeLabel}
@@ -2307,6 +2274,7 @@ const App: React.FC = () => {
                     </aside>
                   )}
 
+                  {/* Center Reading Desk & Cotton Folio */}
                   {(() => {
                     const activeChapter = chapters[selectedChapterIndex] || chapters[0];
                     const activeIsFn = isFootnoteSourceChapter(activeChapter);
@@ -2315,26 +2283,27 @@ const App: React.FC = () => {
                     const activeIsRef = isChapterEffectivelyReference(activeChapter, config.smartSkip);
 
                     return (
-                      <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-neutral-100/80">
-                        <div className="px-3 md:px-4 py-2 bg-white border-b border-neutral-300 flex flex-wrap items-center justify-between gap-2 shrink-0">
-                          <div className="flex items-center gap-2">
+                      <div className="flex-1 flex flex-col min-w-0 min-h-0 eink-desk-surface">
+                        {/* Reading Utility Toolbar */}
+                        <div className="px-4 md:px-6 py-2.5 bg-white border-b border-[#D9D9D9] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                          <div className="flex items-center gap-2.5">
                             <button
                               type="button"
                               onClick={() => setIsRailOpen((prev) => !prev)}
-                              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 border border-neutral-300 hover:border-black bg-white text-xs text-black"
+                              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 border border-[#CCCCCC] hover:border-[#0A0A0A] bg-white text-xs text-[#0A0A0A] transition-colors whitespace-nowrap"
                             >
-                              <PanelLeft className="w-3.5 h-3.5" />
+                              <PanelLeft className="w-3.5 h-3.5 text-[#3A3A3A]" />
                               <span>目录</span>
                             </button>
 
-                            <div className="inline-flex border border-neutral-300 bg-white p-0.5 text-xs font-mono">
+                            <div className="inline-flex bg-[#F0F0F0] p-0.5 text-xs">
                               <button
                                 type="button"
                                 onClick={() => setPreviewDisplayMode('translation')}
-                                className={`px-2.5 py-1 transition-colors ${
+                                className={`px-3 py-1 transition-colors whitespace-nowrap ${
                                   previewDisplayMode === 'translation'
-                                    ? 'bg-black text-white font-bold'
-                                    : 'text-neutral-600 hover:text-black'
+                                    ? 'bg-white text-[#0A0A0A] font-medium'
+                                    : 'text-[#525252] hover:text-[#0A0A0A]'
                                 }`}
                               >
                                 译文
@@ -2342,10 +2311,10 @@ const App: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setPreviewDisplayMode('bilingual')}
-                                className={`px-2.5 py-1 transition-colors ${
+                                className={`px-3 py-1 transition-colors whitespace-nowrap ${
                                   previewDisplayMode === 'bilingual'
-                                    ? 'bg-black text-white font-bold'
-                                    : 'text-neutral-600 hover:text-black'
+                                    ? 'bg-white text-[#0A0A0A] font-medium'
+                                    : 'text-[#525252] hover:text-[#0A0A0A]'
                                 }`}
                               >
                                 双语
@@ -2353,10 +2322,10 @@ const App: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setPreviewDisplayMode('source')}
-                                className={`px-2.5 py-1 transition-colors ${
+                                className={`px-3 py-1 transition-colors whitespace-nowrap ${
                                   previewDisplayMode === 'source'
-                                    ? 'bg-black text-white font-bold'
-                                    : 'text-neutral-600 hover:text-black'
+                                    ? 'bg-white text-[#0A0A0A] font-medium'
+                                    : 'text-[#525252] hover:text-[#0A0A0A]'
                                 }`}
                               >
                                 原文
@@ -2364,16 +2333,17 @@ const App: React.FC = () => {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 text-xs font-mono">
-                            <div className="flex items-center border border-neutral-300 bg-white">
+                          <div className="flex items-center gap-2.5 text-xs">
+                            <div className="flex items-center border border-[#CCCCCC] bg-white">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setSelectedChapterIndex((prev) => Math.max(0, prev - 1))
                                 }
                                 disabled={selectedChapterIndex === 0}
-                                className="p-1 hover:bg-neutral-100 disabled:opacity-30 text-black border-r border-neutral-200"
+                                className="p-1.5 hover:bg-[#F5F5F5] disabled:opacity-30 text-[#0A0A0A] border-r border-[#E5E5E5] transition-colors"
                                 title="上一章"
+                                aria-label="上一章"
                               >
                                 <ChevronLeft className="w-3.5 h-3.5" />
                               </button>
@@ -2381,7 +2351,7 @@ const App: React.FC = () => {
                                 aria-label="选择预览章节"
                                 value={selectedChapterIndex}
                                 onChange={(e) => setSelectedChapterIndex(Number(e.target.value))}
-                                className="text-[11px] font-mono px-2 py-1 bg-transparent text-black outline-none max-w-[140px] sm:max-w-[180px] truncate cursor-pointer"
+                                className="text-xs px-2.5 py-1 bg-transparent text-[#0A0A0A] outline-none max-w-[150px] sm:max-w-[200px] truncate cursor-pointer"
                               >
                                 {chapters.map((ch, idx) => {
                                   const tag = isChapterEffectivelySkippable(ch, config.smartSkip)
@@ -2406,14 +2376,15 @@ const App: React.FC = () => {
                                   )
                                 }
                                 disabled={selectedChapterIndex >= chapters.length - 1}
-                                className="p-1 hover:bg-neutral-100 disabled:opacity-30 text-black border-l border-neutral-200"
+                                className="p-1.5 hover:bg-[#F5F5F5] disabled:opacity-30 text-[#0A0A0A] border-l border-[#E5E5E5] transition-colors"
                                 title="下一章"
+                                aria-label="下一章"
                               >
                                 <ChevronRight className="w-3.5 h-3.5" />
                               </button>
                             </div>
 
-                            <span className="hidden sm:inline text-neutral-500">
+                            <span className="hidden sm:inline font-mono text-[11px] text-[#595959] tabular-nums whitespace-nowrap">
                               第 {selectedChapterIndex + 1} / {chapters.length} 章
                             </span>
 
@@ -2425,7 +2396,7 @@ const App: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleRetryChapter(selectedChapterIndex)}
-                                  className="px-2.5 py-1 border border-neutral-300 hover:border-black bg-white text-black"
+                                  className="px-3 py-1.5 border border-[#BDBDBD] hover:border-[#0A0A0A] bg-white hover:bg-[#F5F5F5] text-xs font-medium text-[#0A0A0A] transition-colors whitespace-nowrap"
                                 >
                                   {activeChapter.translatedMarkdown ? '重译本章' : '翻译本章'}
                                 </button>
@@ -2433,69 +2404,74 @@ const App: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex-1 p-4 md:p-8 overflow-y-auto custom-scrollbar">
-                          <article className="max-w-2xl mx-auto bg-white border border-neutral-300 shadow-sm p-6 md:p-12 min-h-[540px] flex flex-col justify-between">
+                        {/* Cotton-Paper Book Folio Surface */}
+                        <div className="flex-1 px-4 py-6 md:px-10 md:py-10 overflow-y-auto custom-scrollbar">
+                          <article className="max-w-[740px] mx-auto bg-white border border-[#E0E0E0] px-6 py-8 sm:px-10 sm:py-12 md:px-16 md:py-14 min-h-[580px] flex flex-col justify-between">
                             <div>
-                              <div className="border-b border-neutral-200 pb-3 mb-7 text-[11px] font-mono uppercase tracking-widest text-neutral-400 flex items-center justify-between gap-4 select-none">
-                                <span className="truncate max-w-[200px]">
+                              {/* Running Header (书眉) */}
+                              <div className="border-b border-[#E5E5E5] pb-3.5 mb-8 text-[11px] text-[#595959] flex items-center justify-between gap-4 select-none">
+                                <span className="font-serif tracking-[0.08em] truncate max-w-[220px]">
                                   {currentFile.name.replace(/\.epub$/i, '')}
                                 </span>
-                                <span className="truncate max-w-[220px] normal-case tracking-normal text-neutral-500">
+                                <span className="truncate max-w-[260px] text-[#6E6E6E]">
                                   {activeChapter.title || activeChapter.fileName}
                                 </span>
                               </div>
 
+                              {/* Chapter State Notice */}
                               {status === AppStatus.TRANSLATING &&
                               activeChapterIndex === selectedChapterIndex ? (
-                                <div className="mb-6 p-3 bg-emerald-50 border border-emerald-300 text-emerald-800 text-xs font-mono flex items-center justify-between animate-pulse">
-                                  <div className="flex items-center gap-2">
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />
-                                    <span className="font-bold">正在实时流式翻译本章中...</span>
+                                <div className="mb-7 px-4 py-3 bg-[#F5F5F5] border border-[#BDBDBD] text-[#0A0A0A] text-xs flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2.5">
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0A0A0A]" />
+                                    <span className="font-medium">正在实时流式译制本章...</span>
                                   </div>
-                                  <span>片段流式更新中</span>
+                                  <span className="font-mono text-[11px] text-[#595959]">
+                                    段落同步更新中
+                                  </span>
                                 </div>
                               ) : activeIsSkip ? (
-                                <div className="mb-6 p-3 bg-neutral-100 border border-neutral-300 text-neutral-600 text-xs font-mono flex items-center justify-between gap-3">
+                                <div className="mb-7 px-4 py-3 bg-[#F5F5F5] border border-[#D9D9D9] text-[#3A3A3A] text-xs flex items-center justify-between gap-3">
                                   <span>此章节已标记为跳过（不包含在导出 EPUB 中）</span>
                                   {!isWorking && (
                                     <button
                                       type="button"
                                       onClick={() => toggleChapterSkip(selectedChapterIndex)}
-                                      className="px-2.5 py-1 bg-white text-black border border-neutral-300 hover:border-black text-[10px] font-bold uppercase tracking-wider shrink-0"
+                                      className="px-3 py-1 bg-white text-[#0A0A0A] border border-[#BDBDBD] hover:border-[#0A0A0A] text-[11px] font-medium shrink-0 transition-colors"
                                     >
                                       恢复包含
                                     </button>
                                   )}
                                 </div>
                               ) : activeIsFn ? (
-                                <div className="mb-6 p-3 bg-amber-50 border border-amber-300 text-amber-900 text-xs font-mono">
-                                  系统注释源文件 · 0偏移保护已启用（导出时转换为标准锚点）
+                                <div className="mb-7 px-4 py-3 bg-[#F5F5F5] border border-[#0A0A0A] text-[#262626] text-xs">
+                                  系统注释源文件 · 0偏移保护已启用（导出时自动转换为标准弹窗锚点）
                                 </div>
                               ) : activeIsNav ? (
-                                <div className="mb-6 p-3 bg-sky-50 border border-sky-300 text-sky-900 text-xs font-mono">
+                                <div className="mb-7 px-4 py-3 bg-[#F2F2F2] border border-[#BDBDBD] text-[#0A0A0A] text-xs">
                                   系统导航目录 · 仅用于阅读器侧栏目录同步，不参与正文翻译
                                 </div>
                               ) : activeIsRef ? (
-                                <div className="mb-6 p-3 bg-sky-50 border border-sky-300 text-sky-900 text-xs font-mono flex items-center justify-between gap-3">
+                                <div className="mb-7 px-4 py-3 bg-[#F2F2F2] border border-[#BDBDBD] text-[#0A0A0A] text-xs flex items-center justify-between gap-3">
                                   <span>此章节已标记为保持原文（不翻译 · 保留在导出 EPUB 中）</span>
                                   {!isWorking && (
                                     <button
                                       type="button"
                                       onClick={() => toggleChapterReference(selectedChapterIndex)}
-                                      className="px-2.5 py-1 bg-white text-sky-900 border border-sky-300 hover:border-sky-700 text-[10px] font-bold uppercase tracking-wider shrink-0"
+                                      className="px-3 py-1 bg-white text-[#0A0A0A] border border-[#0A0A0A] hover:border-[#0A0A0A] text-[11px] font-medium shrink-0 transition-colors"
                                     >
                                       恢复翻译
                                     </button>
                                   )}
                                 </div>
                               ) : !activeChapter.translatedMarkdown ? (
-                                <div className="mb-6 p-3 bg-neutral-100 border border-neutral-200 text-neutral-600 text-xs font-mono flex items-center justify-between">
+                                <div className="mb-7 px-4 py-3 bg-[#F5F5F5] border border-[#D9D9D9] text-[#3A3A3A] text-xs flex items-center justify-between gap-3">
                                   <span>本章尚未翻译 · 当前展示 EPUB 原文</span>
                                   {!isWorking && (
                                     <button
                                       type="button"
                                       onClick={() => handleRetryChapter(selectedChapterIndex)}
-                                      className="px-2.5 py-1 bg-black text-white hover:bg-neutral-800 text-[10px] font-bold uppercase tracking-wider"
+                                      className="px-3 py-1 bg-[#0A0A0A] text-white hover:bg-[#262626] text-[11px] font-medium shrink-0 transition-colors"
                                     >
                                       单独翻译本章
                                     </button>
@@ -2503,6 +2479,7 @@ const App: React.FC = () => {
                                 </div>
                               ) : null}
 
+                              {/* Rendered Chapter Body */}
                               {(() => {
                                 const hasRichHtmlContent = Boolean(
                                   activeChapter.content && /<[a-z][\s\S]*>/i.test(activeChapter.content)
@@ -2547,17 +2524,13 @@ const App: React.FC = () => {
                                             const el = document.getElementById(fnId);
                                             if (el) {
                                               el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                              el.classList.add('bg-amber-100', 'ring-2', 'ring-amber-400');
+                                              el.classList.add('bg-[#E6E6E6]');
                                               setTimeout(() => {
-                                                el.classList.remove(
-                                                  'bg-amber-100',
-                                                  'ring-2',
-                                                  'ring-amber-400'
-                                                );
+                                                el.classList.remove('bg-[#E6E6E6]');
                                               }, 2000);
                                             }
                                           }}
-                                          className="inline-flex items-center justify-center align-super text-[11px] font-mono font-bold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-300 px-1 py-0.2 mx-0.5 rounded-none cursor-pointer transition-all shadow-none select-none hover:border-teal-600"
+                                          className="inline-flex items-center justify-center align-super text-[11px] font-mono font-medium text-[#0A0A0A] hover:text-[#0A0A0A] px-0.5 mx-0.5 cursor-pointer transition-colors select-none underline decoration-[#0A0A0A]/40 underline-offset-2"
                                         >
                                           {children}
                                         </a>
@@ -2568,34 +2541,34 @@ const App: React.FC = () => {
                                         href={href}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="text-neutral-700 underline hover:text-black"
+                                        className="text-[#0A0A0A] underline underline-offset-4 hover:text-[#0A0A0A]"
                                       >
                                         {children}
                                       </a>
                                     );
                                   },
                                   p: ({ children }: any) => (
-                                    <p className="text-[15.5px] font-serif leading-[1.9] text-justify text-[#2c2a29] mb-5 tracking-wide">
+                                    <p className="text-[16px] font-serif leading-[1.95] text-justify text-[#1A1A1A] mb-5 tracking-[0.015em]">
                                       {children}
                                     </p>
                                   ),
                                   h1: ({ children }: any) => (
-                                    <h1 className="text-2xl font-serif font-bold text-neutral-900 mt-8 mb-4 border-b border-neutral-200 pb-2">
+                                    <h1 className="text-2xl font-serif font-medium text-[#0A0A0A] mt-8 mb-5 border-b border-[#E5E5E5] pb-3">
                                       {children}
                                     </h1>
                                   ),
                                   h2: ({ children }: any) => (
-                                    <h2 className="text-xl font-serif font-bold text-neutral-900 mt-6 mb-3">
+                                    <h2 className="text-xl font-serif font-medium text-[#0A0A0A] mt-7 mb-3.5">
                                       {children}
                                     </h2>
                                   ),
                                   h3: ({ children }: any) => (
-                                    <h3 className="text-lg font-serif font-bold text-neutral-800 mt-5 mb-2">
+                                    <h3 className="text-lg font-serif font-medium text-[#0A0A0A] mt-6 mb-2.5">
                                       {children}
                                     </h3>
                                   ),
                                   blockquote: ({ children }: any) => (
-                                    <blockquote className="border-l-2 border-neutral-400 pl-4 py-1 my-4 italic text-neutral-600 font-serif">
+                                    <blockquote className="border-y border-[#D9D9D9] bg-[#F5F5F5]/70 px-5 py-3 my-6 text-[#3A3A3A] font-serif">
                                       {children}
                                     </blockquote>
                                   )
@@ -2614,7 +2587,7 @@ const App: React.FC = () => {
 
                                   if (!src && !trans) {
                                     return (
-                                      <div className="text-neutral-400 font-mono text-xs py-8 text-center">
+                                      <div className="text-[#737373] font-serif text-sm py-12 text-center">
                                         本章无文本内容
                                       </div>
                                     );
@@ -2626,7 +2599,7 @@ const App: React.FC = () => {
 
                                   if (pairs.length === 0) {
                                     return (
-                                      <div className="text-neutral-400 font-mono text-xs py-8 text-center">
+                                      <div className="text-[#737373] font-serif text-sm py-12 text-center">
                                         本章无文本内容
                                       </div>
                                     );
@@ -2648,30 +2621,30 @@ const App: React.FC = () => {
                                         );
 
                                         if (pair.type === 'hr') {
-                                          return <hr key={pIdx} className="my-6 border-neutral-300" />;
+                                          return <hr key={pIdx} className="my-7 border-[#D9D9D9]" />;
                                         }
 
                                         return (
-                                          <div key={pIdx} className="border-b border-neutral-200/60 pb-5">
+                                          <div key={pIdx} className="border-b border-[#E8E8E8] pb-6 space-y-2.5">
                                             {formattedSrc && (
-                                              <div className="text-xs font-sans text-neutral-500 mb-2 leading-relaxed">
+                                              <div className="text-[13px] font-sans text-[#595959] leading-relaxed">
                                                 <ReactMarkdown components={markdownPreviewComponents}>
                                                   {formattedSrc}
                                                 </ReactMarkdown>
                                               </div>
                                             )}
-                                            <div className="text-[15.5px] font-serif text-neutral-900 leading-[1.85] pl-3 border-l-2 border-neutral-300 heti-prose">
+                                            <div className="text-[16px] font-serif text-[#0A0A0A] leading-[1.9] heti-prose">
                                               {formattedTrans ? (
                                                 <ReactMarkdown components={markdownPreviewComponents}>
                                                   {formattedTrans}
                                                 </ReactMarkdown>
                                               ) : status === AppStatus.TRANSLATING &&
                                                 activeChapterIndex === selectedChapterIndex ? (
-                                                <span className="text-emerald-700 text-xs font-mono animate-pulse">
-                                                  正在流式翻译本段...
+                                                <span className="text-[#0A0A0A] text-xs font-mono">
+                                                  正在流式译制本段...
                                                 </span>
                                               ) : (
-                                                <span className="text-neutral-400 text-xs font-mono">
+                                                <span className="text-[#737373] text-xs font-mono">
                                                   （等待翻译...）
                                                 </span>
                                               )}
@@ -2708,7 +2681,7 @@ const App: React.FC = () => {
 
                                 return (
                                   <div
-                                    className={`prose prose-neutral max-w-none text-neutral-800 ${
+                                    className={`prose prose-stone max-w-none text-[#1A1A1A] ${
                                       isTranslationView ? 'heti-prose' : ''
                                     }`}
                                   >
@@ -2719,16 +2692,17 @@ const App: React.FC = () => {
                                 );
                               })()}
 
+                              {/* Markdown Fallback Footnotes Section */}
                               {!(
                                 activeChapter.content && /<[a-z][\s\S]*>/i.test(activeChapter.content)
                               ) &&
                                 activeChapter.internalizedFootnotes &&
                                 Object.keys(activeChapter.internalizedFootnotes).length > 0 && (
-                                  <div className="mt-12 pt-6 border-t border-neutral-300">
-                                    <h4 className="text-[11px] font-mono uppercase tracking-widest text-neutral-400 font-bold mb-3">
-                                      本章注释 ({Object.keys(activeChapter.internalizedFootnotes).length})
+                                  <div className="mt-12 pt-6 border-t border-[#D9D9D9]">
+                                    <h4 className="text-[11px] font-mono tracking-[0.16em] text-[#595959] mb-3.5">
+                                      本章注疏 ({Object.keys(activeChapter.internalizedFootnotes).length})
                                     </h4>
-                                    <div className="space-y-2 text-xs font-serif text-neutral-600 leading-relaxed">
+                                    <div className="space-y-2.5 text-[13px] font-serif text-[#3A3A3A] leading-relaxed">
                                       {Object.entries(activeChapter.internalizedFootnotes).map(([k, v]) => {
                                         const cleanKey = k.replace(/^fn-/, '');
                                         const noteText =
@@ -2741,9 +2715,9 @@ const App: React.FC = () => {
                                           <div
                                             key={k}
                                             id={`fn-${cleanKey}`}
-                                            className="flex gap-2 p-1.5 rounded-none transition-all duration-300"
+                                            className="flex gap-2.5 px-2 py-1 transition-colors duration-300"
                                           >
-                                            <span className="font-mono text-teal-800 font-bold shrink-0">
+                                            <span className="font-mono text-[11px] text-[#0A0A0A] font-medium shrink-0 pt-0.5">
                                               [注{v.label || cleanKey}]
                                             </span>
                                             <span>{noteText}</span>
@@ -2755,18 +2729,20 @@ const App: React.FC = () => {
                                 )}
                             </div>
 
-                            <div className="border-t border-neutral-200 pt-4 mt-12 flex items-center justify-between text-[11px] font-mono text-neutral-400 select-none">
+                            {/* Running Footer (页脚) */}
+                            <div className="border-t border-[#E5E5E5] pt-4 mt-14 flex items-center justify-between text-[11px] font-mono text-[#6E6E6E] tabular-nums select-none">
                               <span>
-                                字数: ~
+                                字数 ~
                                 {(activeIsRef || activeIsNav
                                   ? activeChapter.markdown || ''
                                   : activeChapter.translatedMarkdown || activeChapter.markdown || ''
-                                ).length}{' '}
-                                字符
+                                ).length}
                               </span>
-                              <span>- {selectedChapterIndex + 1} -</span>
+                              <span className="font-serif text-xs text-[#595959]">
+                                — {selectedChapterIndex + 1} —
+                              </span>
                               <span>
-                                注释: {Object.keys(activeChapter.internalizedFootnotes || {}).length} 条
+                                注疏 {Object.keys(activeChapter.internalizedFootnotes || {}).length} 条
                               </span>
                             </div>
                           </article>
@@ -2778,322 +2754,330 @@ const App: React.FC = () => {
               )
             ) : null}
 
+            {/* Expanded Chapter Management Ledger */}
             {isRailOpen && isRailExpanded && viewMode === 'preview' && (
-              <div className="order-first flex w-full md:w-[520px] shrink-0 border-r border-neutral-300 bg-neutral-50/50 flex-col min-h-0">
-                <div className="p-4 border-b border-neutral-300 bg-white space-y-2 shrink-0">
-                  <div className="flex items-center justify-between text-xs font-mono">
-                    <span className="text-neutral-600">全书进度</span>
-                    <span className="font-bold text-black">
-                      {Math.round(progress)}% ({doneChapterCount}/{chapters.length} 章)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setIsRailExpanded(false)}
-                      aria-label="收起章节目录管理"
-                      title="收起章节目录管理"
-                      className="p-1 border border-neutral-300 hover:border-black bg-white text-black"
-                    >
-                      <Minimize2 className="w-3 h-3" />
-                    </button>
+              <div className="order-first flex w-full md:w-[560px] shrink-0 border-r border-[#D9D9D9] bg-[#F5F5F5] flex-col min-h-0">
+                <div className="px-5 py-4 border-b border-[#D9D9D9] bg-white space-y-2.5 shrink-0">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#595959]">全书进度</span>
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono font-medium text-[#0A0A0A] tabular-nums">
+                        {Math.round(progress)}% ({doneChapterCount}/{chapters.length} 章)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsRailExpanded(false)}
+                        aria-label="收起章节目录管理"
+                        title="收起章节目录管理"
+                        className="p-1.5 border border-[#CCCCCC] hover:border-[#0A0A0A] bg-white text-[#3A3A3A] hover:text-[#0A0A0A] transition-colors"
+                      >
+                        <Minimize2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="h-1.5 bg-neutral-200 w-full overflow-hidden">
+                  <div className="h-[2px] bg-[#D9D9D9] w-full overflow-hidden">
                     <div
-                      className="h-full bg-black transition-all duration-300"
+                      className={`h-full transition-all duration-300 ${
+                        progress >= 100 ? 'bg-[#0A0A0A]' : 'bg-[#0A0A0A]'
+                      }`}
                       style={{ width: `${Math.min(100, progress)}%` }}
                     />
                   </div>
                 </div>
-              <div className="flex-1 bg-neutral-50 p-4 overflow-y-auto custom-scrollbar">
-                {chapters.length === 0 ? (
-                  <div className="h-full min-h-[360px] flex flex-col items-center justify-center">
-                    <LogoWatermark />
-                    <p className="text-neutral-400 text-xs font-mono uppercase tracking-widest mt-4">
-                      暂无章节
-                    </p>
-                  </div>
-                ) : (
-                  <div className="max-w-4xl mx-auto space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-neutral-300">
-                      <span className="text-xs font-mono font-bold uppercase tracking-wider text-black">
-                        全书章节列表 ({chapters.length})
-                      </span>
-                      <span className="text-xs text-neutral-500">
-                        通过每行策略下拉可直接调整处理方式，系统保护文件自动锁定
-                      </span>
+
+                <div className="flex-1 p-5 overflow-y-auto custom-scrollbar">
+                  {chapters.length === 0 ? (
+                    <div className="h-full min-h-[360px] flex flex-col items-center justify-center">
+                      <LogoWatermark />
+                      <p className="text-[#737373] text-xs font-serif tracking-widest mt-4">
+                        暂无章节
+                      </p>
                     </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-baseline justify-between gap-2 pb-2.5 border-b border-[#D9D9D9]">
+                        <span className="font-serif text-base font-medium text-[#0A0A0A] tabular-nums">
+                          全书章节管理 ({chapters.length})
+                        </span>
+                      </div>
 
-                    {chapters.map((chapter, idx) => {
-                      const { detectedFallbacks, detectedProofreadFallbacks } =
-                        chapterFallbacksMap.get(chapter.id) || {
-                          detectedFallbacks: [],
-                          detectedProofreadFallbacks: []
-                        };
-                      const hasFallbacks = detectedFallbacks.length > 0;
-                      const hasProofreadFallbacks = detectedProofreadFallbacks.length > 0;
+                      {chapters.map((chapter, idx) => {
+                        const { detectedFallbacks, detectedProofreadFallbacks } =
+                          chapterFallbacksMap.get(chapter.id) || {
+                            detectedFallbacks: [],
+                            detectedProofreadFallbacks: []
+                          };
+                        const hasFallbacks = detectedFallbacks.length > 0;
+                        const hasProofreadFallbacks = detectedProofreadFallbacks.length > 0;
 
-                      const isFootnoteSource = isFootnoteSourceChapter(chapter);
-                      const isNavDoc = isNavDocumentChapter(chapter);
-                      const isSystemProtected = isFootnoteSource || isNavDoc;
-                      const isSkipped = isChapterEffectivelySkippable(chapter, config.smartSkip);
-                      const isReference = isChapterEffectivelyReference(chapter, config.smartSkip);
-                      const effectiveDisposition: 'translate' | 'reference' | 'skip' = isSkipped
-                        ? 'skip'
-                        : isReference
-                          ? 'reference'
-                          : 'translate';
-                      const isDone =
-                        !isSkipped &&
-                        !isReference &&
-                        !isSystemProtected &&
-                        chapter.translatedMarkdown &&
-                        (!config.enableProofreading || chapter.proofreadMarkdown);
-                      const isPartiallyDone =
-                        !isSkipped &&
-                        !isReference &&
-                        !isSystemProtected &&
-                        (chapter.translatedMarkdown ||
-                          (config.enableProofreading && chapter.proofreadMarkdown)) &&
-                        (hasFallbacks || (config.enableProofreading && hasProofreadFallbacks));
+                        const isFootnoteSource = isFootnoteSourceChapter(chapter);
+                        const isNavDoc = isNavDocumentChapter(chapter);
+                        const isSystemProtected = isFootnoteSource || isNavDoc;
+                        const isSkipped = isChapterEffectivelySkippable(chapter, config.smartSkip);
+                        const isReference = isChapterEffectivelyReference(chapter, config.smartSkip);
+                        const effectiveDisposition: 'translate' | 'reference' | 'skip' = isSkipped
+                          ? 'skip'
+                          : isReference
+                            ? 'reference'
+                            : 'translate';
+                        const isDone =
+                          !isSkipped &&
+                          !isReference &&
+                          !isSystemProtected &&
+                          chapter.translatedMarkdown &&
+                          (!config.enableProofreading || chapter.proofreadMarkdown);
+                        const isPartiallyDone =
+                          !isSkipped &&
+                          !isReference &&
+                          !isSystemProtected &&
+                          (chapter.translatedMarkdown ||
+                            (config.enableProofreading && chapter.proofreadMarkdown)) &&
+                          (hasFallbacks || (config.enableProofreading && hasProofreadFallbacks));
 
-                      const isSelected = selectedChapterIndex === idx;
+                        const isSelected = selectedChapterIndex === idx;
 
-                      const provenanceLabel =
-                        chapter.classification?.stage === 'decision_model'
-                          ? '决策模型'
-                          : chapter.classification?.stage === 'lightweight_ai'
-                            ? 'AI 识别'
-                            : chapter.classification?.stage === 'user_override'
-                              ? '用户'
-                              : '本地规则';
+                        const provenanceLabel =
+                          chapter.classification?.stage === 'decision_model'
+                            ? '决策模型'
+                            : chapter.classification?.stage === 'lightweight_ai'
+                              ? 'AI 识别'
+                              : chapter.classification?.stage === 'user_override'
+                                ? '用户'
+                                : '本地规则';
 
-                      const chapterNewGlossary =
-                        config.enableGlossary && !isSkipped && !isReference && !isSystemProtected
-                          ? mergeChunkGlossaries(chapter.chunkGlossaries)
-                          : '';
+                        const chapterNewGlossary =
+                          config.enableGlossary && !isSkipped && !isReference && !isSystemProtected
+                            ? mergeChunkGlossaries(chapter.chunkGlossaries)
+                            : '';
 
-                      return (
-                        <div
-                          key={chapter.id}
-                          data-testid="chapter-row"
-                          onClick={() => setSelectedChapterIndex(idx)}
-                          className={`border rounded-none p-4 transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'border-black bg-white'
-                              : isFootnoteSource
-                              ? 'bg-amber-50/50 border-amber-300'
-                              : isNavDoc
-                                ? 'bg-sky-50/40 border-sky-300'
-                                : isSkipped
-                                  ? 'bg-neutral-100 border-neutral-300'
-                                  : isReference
-                                    ? 'bg-sky-50/40 border-sky-300'
-                                    : isPartiallyDone
-                                      ? 'bg-amber-50/70 border-amber-300'
-                                      : 'bg-white border-neutral-300 hover:border-black'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0 flex-1">
-                              <span className="font-mono text-xs text-neutral-400 font-bold w-6 shrink-0 pt-0.5">
-                                {String(idx + 1).padStart(2, '0')}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedChapterIndex(idx);
-                                      setViewMode('preview');
-                                    }}
-                                    className={`font-mono text-sm text-left truncate hover:underline ${
-                                      isSkipped
-                                        ? 'text-neutral-600'
-                                        : isPartiallyDone
-                                          ? 'text-amber-900 font-bold'
-                                          : isDone
-                                            ? 'text-black font-bold'
-                                            : 'text-black font-semibold'
-                                    }`}
-                                  >
-                                    {chapter.title || chapter.fileName || '未命名章节'}
-                                  </button>
-                                  {isPartiallyDone && (
-                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-[10px] font-mono font-bold text-amber-900">
-                                      <AlertTriangle className="w-3 h-3" />
-                                      <span>存在失败片段</span>
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex flex-wrap gap-1.5 mt-1.5 text-[11px] font-mono">
-                                  {isFootnoteSource ? (
-                                    <span
-                                      className="px-2 py-0.5 bg-amber-50 border border-amber-300 text-amber-900"
-                                      title={chapter.classification?.reason}
+                        return (
+                          <div
+                            key={chapter.id}
+                            data-testid="chapter-row"
+                            onClick={() => setSelectedChapterIndex(idx)}
+                            className={`border p-4 transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'border-[#0A0A0A] bg-white'
+                                : isPartiallyDone
+                                  ? 'bg-[#F5F5F5] border-[#0A0A0A]'
+                                  : isSkipped
+                                    ? 'bg-[#F0F0F0]/70 border-[#D9D9D9]'
+                                    : 'bg-white border-[#D9D9D9] hover:border-[#A3A3A3]'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <span className="font-mono text-[11px] text-[#737373] tabular-nums w-6 shrink-0 pt-1">
+                                  {String(idx + 1).padStart(2, '0')}
+                                </span>
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedChapterIndex(idx);
+                                        setViewMode('preview');
+                                      }}
+                                      className={`font-serif text-[15px] text-left truncate hover:text-[#0A0A0A] transition-colors ${
+                                        isSkipped
+                                          ? 'text-[#595959] line-through'
+                                          : isPartiallyDone
+                                            ? 'text-[#3A3A3A] font-medium'
+                                            : isDone
+                                              ? 'text-[#0A0A0A] font-medium'
+                                              : 'text-[#0A0A0A]'
+                                      }`}
                                     >
-                                      系统注释源文件 · 0偏移保护
-                                    </span>
-                                  ) : isNavDoc ? (
-                                    <span
-                                      className="px-2 py-0.5 bg-sky-50 border border-sky-300 text-sky-900"
-                                      title={chapter.classification?.reason}
-                                    >
-                                      系统导航目录 · 仅用于阅读器目录
-                                    </span>
-                                  ) : isSkipped ? (
-                                    <span className="px-2 py-0.5 bg-white border border-neutral-300 text-neutral-600">
-                                      已跳过
-                                    </span>
-                                  ) : isReference ? (
-                                    <span className="px-2 py-0.5 bg-sky-50 border border-sky-300 text-sky-900 font-bold">
-                                      保持原文
-                                    </span>
-                                  ) : (
-                                    <>
-                                      <span
-                                        className={`px-2 py-0.5 border ${
-                                          chapter.translatedMarkdown
-                                            ? detectedFallbacks.length > 0
-                                              ? 'bg-amber-100 text-amber-900 border-amber-300 font-bold'
-                                              : 'bg-black text-white border-black font-bold'
-                                            : 'bg-neutral-100 text-neutral-700 border-neutral-300'
-                                        }`}
-                                      >
-                                        {chapter.translatedMarkdown
-                                          ? detectedFallbacks.length > 0
-                                            ? `已翻译 (${detectedFallbacks.length} 处回退)`
-                                            : '已翻译'
-                                          : '未翻译'}
-                                      </span>
-                                      {config.enableProofreading && (
-                                        <span
-                                          className={`px-2 py-0.5 border ${
-                                            chapter.proofreadMarkdown
-                                              ? detectedProofreadFallbacks.length > 0
-                                                ? 'bg-amber-100 text-amber-900 border-amber-300 font-bold'
-                                                : 'bg-neutral-800 text-white border-neutral-800'
-                                              : 'bg-neutral-100 text-neutral-600 border-neutral-300'
-                                          }`}
-                                        >
-                                          {chapter.proofreadMarkdown
-                                            ? detectedProofreadFallbacks.length > 0
-                                              ? `已润色 (${detectedProofreadFallbacks.length} 处回退)`
-                                              : '已润色'
-                                            : '未润色'}
-                                        </span>
-                                      )}
-                                    </>
-                                  )}
-
-                                  {chapter.internalizedFootnotes &&
-                                    Object.keys(chapter.internalizedFootnotes).length > 0 && (
-                                      <span className="px-2 py-0.5 bg-teal-50 text-teal-900 border border-teal-300">
-                                        {Object.keys(chapter.internalizedFootnotes).length} 条内嵌注释
+                                      {chapter.title || chapter.fileName || '未命名章节'}
+                                    </button>
+                                    {isPartiallyDone && (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0A0A0A]">
+                                        <AlertTriangle className="w-3 h-3" />
+                                        <span>存在失败片段</span>
                                       </span>
                                     )}
+                                  </div>
 
-                                  {chapter.classification && !isSystemProtected && (
-                                    <span
-                                      className="px-2 py-0.5 bg-white border border-neutral-200 text-neutral-600"
-                                      title={chapter.classification.reason}
-                                    >
-                                      {provenanceLabel}：{chapter.classification.category}
-                                    </span>
-                                  )}
+                                  {/* Unboxed Inline Metadata Row */}
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[#595959]">
+                                    {isFootnoteSource ? (
+                                      <span
+                                        className="text-[#3A3A3A] font-medium"
+                                        title={chapter.classification?.reason}
+                                      >
+                                        系统注释源文件 · 0偏移保护
+                                      </span>
+                                    ) : isNavDoc ? (
+                                      <span
+                                        className="text-[#0A0A0A] font-medium"
+                                        title={chapter.classification?.reason}
+                                      >
+                                        系统导航目录 · 仅用于阅读器目录
+                                      </span>
+                                    ) : isSkipped ? (
+                                      <span className="text-[#595959]">已跳过</span>
+                                    ) : isReference ? (
+                                      <span className="text-[#0A0A0A] font-medium">保持原文</span>
+                                    ) : (
+                                      <>
+                                        <span
+                                          className={
+                                            chapter.translatedMarkdown
+                                              ? detectedFallbacks.length > 0
+                                                ? 'text-[#0A0A0A] font-medium'
+                                                : 'text-[#0A0A0A] font-medium'
+                                              : 'text-[#595959]'
+                                          }
+                                        >
+                                          {chapter.translatedMarkdown
+                                            ? detectedFallbacks.length > 0
+                                              ? `已翻译 (${detectedFallbacks.length} 处回退)`
+                                              : '已翻译'
+                                            : '未翻译'}
+                                        </span>
+                                        {config.enableProofreading && (
+                                          <>
+                                            <span className="text-[#BDBDBD]" aria-hidden="true">
+                                              ·
+                                            </span>
+                                            <span
+                                              className={
+                                                chapter.proofreadMarkdown
+                                                  ? detectedProofreadFallbacks.length > 0
+                                                    ? 'text-[#0A0A0A] font-medium'
+                                                    : 'text-[#0A0A0A] font-medium'
+                                                  : 'text-[#595959]'
+                                              }
+                                            >
+                                              {chapter.proofreadMarkdown
+                                                ? detectedProofreadFallbacks.length > 0
+                                                  ? `已润色 (${detectedProofreadFallbacks.length} 处回退)`
+                                                  : '已润色'
+                                                : '未润色'}
+                                            </span>
+                                          </>
+                                        )}
+                                      </>
+                                    )}
+
+                                    {chapter.internalizedFootnotes &&
+                                      Object.keys(chapter.internalizedFootnotes).length > 0 && (
+                                        <>
+                                          <span className="text-[#BDBDBD]" aria-hidden="true">
+                                            ·
+                                          </span>
+                                          <span className="text-[#0A0A0A] tabular-nums">
+                                            {Object.keys(chapter.internalizedFootnotes).length} 条内嵌注释
+                                          </span>
+                                        </>
+                                      )}
+
+                                    {chapter.classification && !isSystemProtected && (
+                                      <>
+                                        <span className="text-[#BDBDBD]" aria-hidden="true">
+                                          ·
+                                        </span>
+                                        <span
+                                          className="font-mono text-[10.5px] text-[#6E6E6E]"
+                                          title={chapter.classification.reason}
+                                        >
+                                          {provenanceLabel}：{chapter.classification.category}
+                                        </span>
+                                      </>
+                                    )}
+                                  </div>
                                 </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                                <select
+                                  aria-label={`设置章节 ${chapter.title || idx + 1} 处理策略`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  value={effectiveDisposition}
+                                  disabled={isSystemProtected || isWorking}
+                                  onChange={(e) =>
+                                    setChapterDisposition(
+                                      idx,
+                                      e.target.value as 'translate' | 'reference' | 'skip'
+                                    )
+                                  }
+                                  className={`px-2.5 py-1.5 border border-[#CCCCCC] focus:border-[#0A0A0A] bg-white text-[#0A0A0A] outline-none text-xs ${
+                                    isSystemProtected || isWorking
+                                      ? 'opacity-50 cursor-not-allowed bg-[#F0F0F0]'
+                                      : 'cursor-pointer'
+                                  }`}
+                                >
+                                  <option value="translate">正常翻译</option>
+                                  <option value="reference">保留原文</option>
+                                  <option value="skip">跳过不导出</option>
+                                </select>
+
+                                {isSystemProtected && (
+                                  <span className="text-[11px] font-medium text-[#3A3A3A] px-1.5">
+                                    已锁定
+                                  </span>
+                                )}
+
+                                {!isSystemProtected && !isSkipped && !isReference && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      chapter.fallbackChunks = detectedFallbacks;
+                                      chapter.fallbackProofreadChunks = detectedProofreadFallbacks;
+                                      const sourceChunks = splitTextIntoChunks(
+                                        chapter.markdown || '',
+                                        resolveTranslationChunkLength(config.enableProofreading)
+                                      );
+                                      if (
+                                        !chapter.translatedChunks ||
+                                        chapter.translatedChunks.length !== sourceChunks.length
+                                      ) {
+                                        chapter.translatedChunks = new Array(sourceChunks.length).fill(null);
+                                        chapter.chunkGlossaries = new Array(sourceChunks.length).fill('');
+                                      }
+                                      handleRetryChapter(idx);
+                                    }}
+                                    disabled={
+                                      status !== AppStatus.IDLE &&
+                                      status !== AppStatus.ERROR &&
+                                      status !== AppStatus.COMPLETED &&
+                                      status !== AppStatus.PAUSED
+                                    }
+                                    className={`px-3 py-1.5 border text-xs transition-colors disabled:opacity-40 whitespace-nowrap ${
+                                      hasFallbacks
+                                        ? 'bg-[#0A0A0A] hover:bg-[#0A0A0A] text-white border-[#0A0A0A] font-medium'
+                                        : 'bg-white hover:border-[#0A0A0A] text-[#3A3A3A] hover:text-[#0A0A0A] border-[#CCCCCC]'
+                                    }`}
+                                  >
+                                    {hasFallbacks ? `重试 (${detectedFallbacks.length})` : '重译'}
+                                  </button>
+                                )}
                               </div>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2 text-xs font-mono shrink-0">
-                              <select
-                                aria-label={`设置章节 ${chapter.title || idx + 1} 处理策略`}
-                                onClick={(e) => e.stopPropagation()}
-                                value={effectiveDisposition}
-                                disabled={isSystemProtected || isWorking}
-                                onChange={(e) =>
-                                  setChapterDisposition(
-                                    idx,
-                                    e.target.value as 'translate' | 'reference' | 'skip'
-                                  )
-                                }
-                                className={`px-2.5 py-1.5 border border-neutral-300 focus:border-black bg-white text-black outline-none ${
-                                  isSystemProtected || isWorking
-                                    ? 'opacity-50 cursor-not-allowed bg-neutral-100'
-                                    : 'cursor-pointer'
-                                }`}
-                              >
-                                <option value="translate">正常翻译</option>
-                                <option value="reference">保留原文</option>
-                                <option value="skip">跳过不导出</option>
-                              </select>
-
-                              {isSystemProtected && (
-                                <span className="px-2 py-1 bg-white border border-amber-300 text-amber-900">
-                                  已锁定
-                                </span>
-                              )}
-
-
-
-                              {!isSystemProtected && !isSkipped && !isReference && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    chapter.fallbackChunks = detectedFallbacks;
-                                    chapter.fallbackProofreadChunks = detectedProofreadFallbacks;
-                                    const sourceChunks = splitTextIntoChunks(
-                                      chapter.markdown || '',
-                                      resolveTranslationChunkLength(config.enableProofreading)
-                                    );
-                                    if (
-                                      !chapter.translatedChunks ||
-                                      chapter.translatedChunks.length !== sourceChunks.length
-                                    ) {
-                                      chapter.translatedChunks = new Array(sourceChunks.length).fill(null);
-                                      chapter.chunkGlossaries = new Array(sourceChunks.length).fill('');
-                                    }
-                                    handleRetryChapter(idx);
-                                  }}
-                                  disabled={
-                                    status !== AppStatus.IDLE &&
-                                    status !== AppStatus.ERROR &&
-                                    status !== AppStatus.COMPLETED &&
-                                    status !== AppStatus.PAUSED
-                                  }
-                                  className={`px-2.5 py-1.5 border transition-colors disabled:opacity-40 ${
-                                    hasFallbacks
-                                      ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600 font-bold'
-                                      : 'bg-white hover:border-black text-neutral-700 hover:text-black border-neutral-300'
-                                  }`}
-                                >
-                                  {hasFallbacks ? `重试 (${detectedFallbacks.length})` : '重译'}
-                                </button>
-                              )}
-                            </div>
+                            {chapterNewGlossary && (
+                              <div className="mt-3 pt-3 border-t border-[#E5E5E5]">
+                                <details className="cursor-pointer" onClick={(e) => e.stopPropagation()}>
+                                  <summary className="text-[11px] text-[#595959] hover:text-[#0A0A0A] select-none focus:outline-none">
+                                    查看本章提取术语
+                                  </summary>
+                                  <div className="mt-2 text-[11px] font-mono text-[#3A3A3A] bg-[#F5F5F5] p-3 border border-[#E5E5E5] whitespace-pre-wrap leading-relaxed">
+                                    {chapterNewGlossary}
+                                  </div>
+                                </details>
+                              </div>
+                            )}
                           </div>
-
-                          {chapterNewGlossary && (
-                            <div className="mt-3 pt-3 border-t border-neutral-200">
-                              <details className="cursor-pointer" onClick={(e) => e.stopPropagation()}>
-                                <summary className="text-[11px] font-mono text-neutral-500 hover:text-black uppercase tracking-wider focus:outline-none">
-                                  查看本章提取术语
-                                </summary>
-                                <div className="mt-2 text-[11px] font-mono text-neutral-700 bg-neutral-50 p-2.5 border border-neutral-200 whitespace-pre-wrap leading-relaxed">
-                                  {chapterNewGlossary}
-                                </div>
-                              </details>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
+            {/* Quality Audit View */}
             {viewMode === 'audit' ? (
               <div className="flex-1 overflow-y-auto custom-scrollbar flex flex-col">
                 <QualityAuditPanel
@@ -3137,18 +3121,19 @@ const App: React.FC = () => {
                 />
               </div>
             ) : viewMode === 'glossary' ? (
-              <div className="flex-1 bg-neutral-50 p-4 md:p-6 overflow-y-auto custom-scrollbar">
-                <div className="max-w-4xl mx-auto space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h2 className="text-black font-mono text-base uppercase tracking-widest font-bold">
+              /* Glossary Lexicographer Ledger View */
+              <div className="flex-1 bg-[#F5F5F5] px-4 py-6 md:px-8 md:py-9 overflow-y-auto custom-scrollbar">
+                <div className="max-w-4xl mx-auto space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D9D9D9] pb-4">
+                    <h2 className="font-serif text-2xl font-medium text-[#0A0A0A]">
                       全书术语库
                     </h2>
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
                       <button
                         type="button"
                         onClick={handleManualSyncGlossary}
                         disabled={isWorking}
-                        className="px-3 py-1.5 border border-neutral-300 hover:border-black bg-white text-neutral-700 hover:text-black inline-flex items-center gap-1.5 disabled:opacity-50"
+                        className="px-3 py-1.5 border border-[#BDBDBD] hover:border-[#0A0A0A] bg-white text-[#3A3A3A] hover:text-[#0A0A0A] inline-flex items-center gap-1.5 disabled:opacity-45 transition-colors whitespace-nowrap"
                         title="将最新修改的术语译法批量同步到前面已翻译的章节"
                       >
                         <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -3159,10 +3144,10 @@ const App: React.FC = () => {
                         type="button"
                         onClick={() => optimizeGlossary()}
                         disabled={isCleaningGlossary || isWorking}
-                        className={`px-3 py-1.5 border inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                        className={`px-3 py-1.5 border inline-flex items-center gap-1.5 transition-colors disabled:opacity-45 whitespace-nowrap ${
                           isCleaningGlossary
-                            ? 'bg-black text-white border-black'
-                            : 'bg-white text-neutral-700 hover:text-black border-neutral-300 hover:border-black'
+                            ? 'bg-[#0A0A0A] text-white border-[#0A0A0A]'
+                            : 'bg-white text-[#3A3A3A] hover:text-[#0A0A0A] border-[#BDBDBD] hover:border-[#0A0A0A]'
                         }`}
                         title="使用 AI 去重并精简词条"
                       >
@@ -3177,7 +3162,7 @@ const App: React.FC = () => {
                       <button
                         type="button"
                         onClick={handleToggleBulkEdit}
-                        className="px-3 py-1.5 border border-neutral-300 hover:border-black bg-white text-neutral-700 hover:text-black inline-flex items-center gap-1.5"
+                        className="px-3 py-1.5 border border-[#BDBDBD] hover:border-[#0A0A0A] bg-white text-[#3A3A3A] hover:text-[#0A0A0A] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                       >
                         {isBulkEdit ? (
                           <Table className="w-3.5 h-3.5" />
@@ -3195,10 +3180,10 @@ const App: React.FC = () => {
                             : handleSaveGlossaryMap()
                         }
                         disabled={isWorking || !isGlossaryDirty}
-                        className={`px-3 py-1.5 border font-bold inline-flex items-center gap-1.5 transition-colors ${
+                        className={`px-3.5 py-1.5 border font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                           isGlossaryDirty && !isWorking
-                            ? 'bg-black hover:bg-neutral-800 text-white border-black'
-                            : 'bg-neutral-100 text-neutral-500 border-neutral-300 cursor-not-allowed'
+                            ? 'bg-[#0A0A0A] hover:bg-[#262626] text-white border-[#0A0A0A]'
+                            : 'bg-[#F0F0F0] text-[#6E6E6E] border-[#D9D9D9] cursor-not-allowed'
                         }`}
                       >
                         <Save className="w-3.5 h-3.5" />
@@ -3207,19 +3192,19 @@ const App: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="bg-white border border-neutral-300">
+                  <div className="bg-white border border-[#D9D9D9]">
                     {isBulkEdit ? (
-                      <div className="p-4 space-y-2">
-                        <div className="text-xs text-neutral-500 font-mono">
-                          每行一条，格式：原文 = 译文（或 原文: 译文）
+                      <div className="p-5 space-y-3">
+                        <div className="text-xs text-[#595959]">
+                          每行一条，格式：<span className="font-mono text-[#0A0A0A]">原文 = 译文</span>（或 <span className="font-mono text-[#0A0A0A]">原文: 译文</span>）
                         </div>
                         <textarea
                           value={liveGlossary}
                           onChange={(e) => updateLiveGlossary(e.target.value)}
                           disabled={isWorking}
-                          rows={14}
+                          rows={15}
                           placeholder={'每行一条，格式：原文 = 译文\n例如：Hikikomori = 蛰居族'}
-                          className="w-full p-3 border border-neutral-300 focus:border-black outline-none font-mono text-xs text-neutral-900 bg-white custom-scrollbar disabled:opacity-50"
+                          className="w-full p-4 border border-[#CCCCCC] focus:border-[#0A0A0A] outline-none font-mono text-xs leading-relaxed text-[#0A0A0A] bg-white custom-scrollbar disabled:opacity-50"
                         />
                       </div>
                     ) : (
@@ -3247,9 +3232,12 @@ const App: React.FC = () => {
                           const isEditingKey = editingTermKey?.origKey === key;
                           const isCore = isGlossaryEntryCore(entry);
                           return (
-                            <tr key={key} className="hover:bg-neutral-50 transition-colors align-top">
-                              <td className="p-2">
-                                <div className="flex items-center gap-2">
+                            <tr
+                              key={key}
+                              className="hover:bg-[#F5F5F5]/80 transition-colors align-middle"
+                            >
+                              <td className="px-4 py-2.5">
+                                <div className="flex items-center gap-2.5">
                                   <input
                                     type="text"
                                     value={isEditingKey ? editingTermKey.draft : key}
@@ -3270,42 +3258,42 @@ const App: React.FC = () => {
                                       }
                                     }}
                                     disabled={isWorking}
-                                    className="w-full min-w-0 bg-transparent px-2 py-1 text-black outline-none border border-transparent hover:border-neutral-300 focus:border-black font-mono text-xs font-semibold disabled:opacity-50"
+                                    className="w-full min-w-0 bg-transparent px-2 py-1 text-[#0A0A0A] outline-none border border-transparent hover:border-[#CCCCCC] focus:border-[#0A0A0A] font-mono text-xs font-medium disabled:opacity-50"
                                   />
                                   {isCore ? (
                                     <span
                                       title="核心术语 · 常驻系统前缀 · 仅向后追加以维护前缀缓存"
-                                      className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-black text-white leading-none"
+                                      className="shrink-0 text-[10.5px] font-medium text-[#0A0A0A] leading-none"
                                     >
                                       核心
                                     </span>
                                   ) : (
                                     <span
                                       title="局部术语 · 仅在命中对应分片时注入，不占系统前缀"
-                                      className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono border border-neutral-300 bg-neutral-100 text-neutral-600 leading-none"
+                                      className="shrink-0 text-[10.5px] text-[#6E6E6E] leading-none"
                                     >
                                       局部
                                     </span>
                                   )}
                                 </div>
                               </td>
-                              <td className="p-2">
+                              <td className="px-4 py-2.5">
                                 <input
                                   type="text"
                                   value={parsed}
                                   onChange={(e) => handleUpdateTermTarget(key, e.target.value)}
                                   disabled={isWorking}
-                                  className="w-full bg-transparent px-2 py-1 text-neutral-800 focus:text-black outline-none border border-transparent hover:border-neutral-300 focus:border-black font-mono text-xs disabled:opacity-50"
+                                  className="w-full bg-transparent px-2 py-1 text-[#262626] focus:text-[#0A0A0A] outline-none border border-transparent hover:border-[#CCCCCC] focus:border-[#0A0A0A] text-xs disabled:opacity-50"
                                 />
                               </td>
-                              <td className="p-2 text-right">
+                              <td className="px-3 py-2.5 text-right">
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteTerm(key)}
                                   disabled={isWorking}
                                   aria-label={`删除术语 ${key}`}
                                   title="删除术语"
-                                  className="p-1 text-neutral-400 hover:text-red-600 transition-colors disabled:opacity-30"
+                                  className="p-1.5 text-[#737373] hover:text-[#0A0A0A] transition-colors disabled:opacity-30"
                                 >
                                   <X className="w-3.5 h-3.5" />
                                 </button>
@@ -3316,33 +3304,33 @@ const App: React.FC = () => {
 
                         return (
                           <>
-                            <div className="p-3 border-b border-neutral-200 bg-neutral-50 flex flex-wrap items-center justify-between gap-3 text-xs">
-                              <div className="flex items-center gap-2 font-mono text-neutral-600">
+                            <div className="px-5 py-3.5 border-b border-[#E5E5E5] bg-[#F5F5F5] flex flex-wrap items-center justify-between gap-3 text-xs">
+                              <div className="flex items-center gap-3 text-[#3A3A3A] tabular-nums">
                                 <span>
                                   {orderedEntries.length} 条术语 · {coreCount} 核心 · {chunkCount} 局部
                                 </span>
                                 <button
                                   type="button"
                                   onClick={() => setShowGlossaryHelp((prev) => !prev)}
-                                  className="px-1.5 py-0.5 border border-neutral-300 bg-white text-neutral-700 hover:border-black"
+                                  className="text-[#595959] hover:text-[#0A0A0A] underline underline-offset-4 decoration-[#A3A3A3] hover:decoration-[#0A0A0A] transition-colors"
                                 >
                                   说明
                                 </button>
                               </div>
                               <div className="relative w-full sm:w-64">
-                                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400" />
+                                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#6E6E6E]" />
                                 <input
                                   type="text"
                                   placeholder="搜索原文或统一译法..."
                                   value={glossarySearch}
                                   onChange={(e) => setGlossarySearch(e.target.value)}
-                                  className="w-full bg-white border border-neutral-300 focus:border-black pl-8 pr-3 py-1.5 text-xs text-black outline-none font-mono"
+                                  className="w-full bg-white border border-[#CCCCCC] focus:border-[#0A0A0A] pl-8 pr-3 py-1.5 text-xs text-[#0A0A0A] placeholder:text-[#737373] outline-none transition-colors"
                                 />
                               </div>
                             </div>
 
                             {showGlossaryHelp && (
-                              <div className="px-4 py-2.5 bg-neutral-100 border-b border-neutral-200 text-xs text-neutral-700">
+                              <div className="px-5 py-3 bg-[#F0F0F0] border-b border-[#D9D9D9] text-xs text-[#3A3A3A] leading-relaxed">
                                 核心术语常驻系统提示词前缀并仅向后追加，以最大化命中接口缓存；局部术语仅在章节命中对应词汇时注入。
                               </div>
                             )}
@@ -3350,22 +3338,22 @@ const App: React.FC = () => {
                             <div className="overflow-x-auto">
                               <table className="w-full text-left border-collapse text-xs min-w-[480px]">
                                 <thead>
-                                  <tr className="border-b border-neutral-200 font-mono text-neutral-500">
-                                    <th className="p-3 font-bold w-1/2">原文词汇</th>
-                                    <th className="p-3 font-bold w-1/2">统一译法</th>
-                                    <th className="p-3 w-10"></th>
+                                  <tr className="border-b border-[#E5E5E5] text-[#595959]">
+                                    <th className="px-6 py-3 font-medium w-1/2">原文词汇</th>
+                                    <th className="px-6 py-3 font-medium w-1/2">统一译法</th>
+                                    <th className="px-3 py-3 w-12"></th>
                                   </tr>
                                 </thead>
-                                <tbody className="divide-y divide-neutral-200">
+                                <tbody className="divide-y divide-[#E8E8E8]">
                                   {filteredCore.map(renderGlossaryRow)}
                                   {filteredCore.length > 0 && filteredChunk.length > 0 && (
                                     <tr
                                       key="__glossary_tier_divider__"
-                                      className="bg-neutral-50 border-y border-neutral-300"
+                                      className="bg-[#F5F5F5] border-y border-[#D9D9D9]"
                                     >
                                       <td
                                         colSpan={3}
-                                        className="px-3 py-1.5 text-[11px] font-mono text-neutral-500"
+                                        className="px-6 py-2 text-[11px] text-[#595959] tabular-nums"
                                       >
                                         局部术语 ({filteredChunk.length}) · 仅按分片命中注入，不占系统前缀缓存
                                       </td>
@@ -3376,9 +3364,9 @@ const App: React.FC = () => {
                                     <tr>
                                       <td
                                         colSpan={3}
-                                        className="p-8 text-center text-neutral-400 font-mono text-xs"
+                                        className="py-12 text-center text-[#737373] font-serif text-sm"
                                       >
-                                        暂无术语
+                                        暂无术语记录
                                       </td>
                                     </tr>
                                   )}
@@ -3386,12 +3374,12 @@ const App: React.FC = () => {
                               </table>
                             </div>
 
-                            <div className="p-3 border-t border-neutral-200">
+                            <div className="px-5 py-3.5 border-t border-[#E5E5E5] bg-white">
                               <button
                                 type="button"
                                 onClick={handleAddTerm}
                                 disabled={isWorking}
-                                className="font-mono text-xs text-neutral-700 hover:text-black inline-flex items-center gap-1.5 disabled:opacity-50"
+                                className="text-xs font-medium text-[#3A3A3A] hover:text-[#0A0A0A] inline-flex items-center gap-1.5 disabled:opacity-45 transition-colors"
                               >
                                 <Plus className="w-3.5 h-3.5" />
                                 <span>新增术语</span>
@@ -3407,16 +3395,19 @@ const App: React.FC = () => {
             ) : null}
           </main>
 
-          <footer className="border-t border-neutral-300 bg-neutral-50 shrink-0">
+          {/* Whisper-Quiet Studio Status Bar & Sumi Console Drawer */}
+          <footer className="border-t border-[#D9D9D9] bg-[#F5F5F5] shrink-0">
             {isLogDrawerOpen && (
-              <div className="bg-black text-neutral-300 border-b border-neutral-800 flex flex-col max-h-56">
-                <div className="px-4 py-2 border-b border-neutral-800 flex items-center justify-between gap-3 font-mono text-xs bg-neutral-950 select-none">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Terminal className="w-3.5 h-3.5 text-white shrink-0" />
-                    <span className="font-bold text-white">运行日志 ({logs.length})</span>
+              <div className="bg-[#0A0A0A] text-[#E5E5E5] border-b border-[#262626] flex flex-col max-h-56">
+                <div className="px-5 py-2.5 border-b border-[#262626] flex items-center justify-between gap-3 font-mono text-xs bg-[#000000] select-none">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Terminal className="w-3.5 h-3.5 text-[#E5E5E5] shrink-0" />
+                    <span className="font-medium text-white tabular-nums">
+                      运行日志 ({logs.length})
+                    </span>
                     {tokenStats.requestCount > 0 && (
                       <span
-                        className="text-[11px] text-neutral-400 truncate hidden sm:inline tabular-nums pl-2 border-l border-neutral-700"
+                        className="text-[11px] text-[#6E6E6E] truncate hidden sm:inline tabular-nums pl-3 border-l border-[#333333]"
                         title={`总计 ${tokenStats.totalTokens.toLocaleString()} tokens（共 ${tokenStats.requestCount} 次请求）`}
                       >
                         输入 {tokenStats.promptTokens.toLocaleString()} · 缓存{' '}
@@ -3432,45 +3423,45 @@ const App: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setLogs([])}
-                      className="text-[11px] text-neutral-400 hover:text-white px-2 py-0.5 border border-neutral-700 hover:border-neutral-500"
+                      className="text-[11px] text-[#737373] hover:text-white px-2 py-0.5 border border-[#404040] hover:border-[#595959] transition-colors"
                     >
                       清空
                     </button>
                     <button
                       type="button"
                       onClick={() => logsEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-                      className="text-[11px] text-neutral-400 hover:text-white px-2 py-0.5 border border-neutral-700 hover:border-neutral-500"
+                      className="text-[11px] text-[#737373] hover:text-white px-2 py-0.5 border border-[#404040] hover:border-[#595959] transition-colors"
                     >
                       最新
                     </button>
                     <button
                       type="button"
                       onClick={() => setIsLogDrawerOpen(false)}
-                      className="text-neutral-400 hover:text-white px-1.5 py-0.5"
+                      className="text-[#737373] hover:text-white px-1.5 py-0.5 transition-colors"
                       aria-label="收起控制台"
                     >
                       收起
                     </button>
                   </div>
                 </div>
-                <div className="flex-1 p-3 font-mono text-xs overflow-y-auto custom-scrollbar space-y-1.5">
+                <div className="flex-1 px-5 py-3 font-mono text-[11.5px] overflow-y-auto console-scrollbar space-y-1.5">
                   {logs.length === 0 ? (
-                    <div className="py-6 text-center text-neutral-500">暂无运行记录</div>
+                    <div className="py-6 text-center text-[#595959]">暂无运行记录</div>
                   ) : (
                     logs.map((log, idx) => (
                       <div
                         key={idx}
                         className={`flex gap-3 leading-relaxed ${
                           log.type === 'error'
-                            ? 'text-red-400 bg-red-950/20 p-1 border-l-2 border-red-500'
+                            ? 'text-white'
                             : log.type === 'success'
-                              ? 'text-emerald-400 font-semibold'
+                              ? 'text-[#E5E5E5]'
                               : log.type === 'process'
-                                ? 'text-neutral-200'
-                                : 'text-neutral-400'
+                                ? 'text-[#E5E5E5]'
+                                : 'text-[#737373]'
                         }`}
                       >
-                        <span className="opacity-50 shrink-0 select-none text-[10px]">
+                        <span className="opacity-50 shrink-0 select-none text-[10.5px] tabular-nums">
                           [{new Date(log.timestamp).toLocaleTimeString()}]
                         </span>
                         <span className="break-words">{log.message}</span>
@@ -3482,22 +3473,23 @@ const App: React.FC = () => {
               </div>
             )}
 
-            <div className="h-9 px-4 flex items-center justify-between text-xs font-mono text-neutral-600 select-none">
+            <div className="h-9 px-4 md:px-6 flex items-center justify-between text-xs text-[#525252] select-none">
               <div className="flex items-center gap-2.5 min-w-0 pr-3">
                 <span
-                  className={`w-2 h-2 shrink-0 ${
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 shrink-0 ${
                     isWorking
-                      ? 'bg-emerald-600 animate-pulse'
+                      ? 'bg-[#0A0A0A] animate-pulse'
                       : status === AppStatus.COMPLETED
-                        ? 'bg-emerald-600'
+                        ? 'bg-[#0A0A0A]'
                         : status === AppStatus.PAUSED
-                          ? 'bg-amber-500'
+                          ? 'bg-[#3A3A3A]'
                           : status === AppStatus.ERROR
-                            ? 'bg-red-600'
-                            : 'bg-neutral-400'
+                            ? 'bg-[#0A0A0A]'
+                            : 'bg-[#A3A3A3]'
                   }`}
                 />
-                <span className="font-bold text-black shrink-0">
+                <span className="font-medium text-[#0A0A0A] shrink-0">
                   {status === AppStatus.PARSING
                     ? '解析中'
                     : status === AppStatus.TRANSLATING
@@ -3512,14 +3504,18 @@ const App: React.FC = () => {
                               ? '异常'
                               : '就绪'}
                 </span>
-                <span className="text-neutral-300 hidden sm:inline">|</span>
-                <span className="hidden sm:inline shrink-0">
+                <span className="text-[#BDBDBD] hidden sm:inline" aria-hidden="true">
+                  ·
+                </span>
+                <span className="hidden sm:inline font-mono text-[11px] shrink-0 tabular-nums">
                   {doneChapterCount}/{chapters.length} 章 · 术语 {glossaryEntries.length} 条
                 </span>
                 {tokenStats.requestCount > 0 && (
                   <>
-                    <span className="text-neutral-300 hidden md:inline">|</span>
-                    <span className="hidden md:inline shrink-0 tabular-nums">
+                    <span className="text-[#BDBDBD] hidden md:inline" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="hidden md:inline font-mono text-[11px] shrink-0 tabular-nums">
                       Token {formatTokenCount(tokenStats.totalTokens)} (缓存{' '}
                       {tokenStats.promptTokens > 0
                         ? Math.round((tokenStats.cachedTokens / tokenStats.promptTokens) * 100)
@@ -3530,8 +3526,10 @@ const App: React.FC = () => {
                 )}
                 {logs.length > 0 && (
                   <>
-                    <span className="text-neutral-300 hidden lg:inline">|</span>
-                    <span className="hidden lg:inline truncate text-neutral-500">
+                    <span className="text-[#BDBDBD] hidden lg:inline" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="hidden lg:inline truncate text-[11px] text-[#666666]">
                       {logs[logs.length - 1].message}
                     </span>
                   </>
@@ -3541,14 +3539,14 @@ const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsLogDrawerOpen((prev) => !prev)}
-                className="px-2 py-0.5 border border-neutral-300 hover:border-black bg-white text-black inline-flex items-center gap-1.5 shrink-0"
+                className="px-2.5 py-1 border border-[#CCCCCC] hover:border-[#0A0A0A] bg-white text-[#0A0A0A] font-mono text-[11px] inline-flex items-center gap-1.5 shrink-0 transition-colors tabular-nums"
               >
-                <Terminal className="w-3 h-3" />
+                <Terminal className="w-3 h-3 text-[#595959]" />
                 <span>控制台 ({logs.length})</span>
                 {isLogDrawerOpen ? (
-                  <ChevronDown className="w-3 h-3" />
+                  <ChevronDown className="w-3 h-3 text-[#595959]" />
                 ) : (
-                  <ChevronUp className="w-3 h-3" />
+                  <ChevronUp className="w-3 h-3 text-[#595959]" />
                 )}
               </button>
             </div>
@@ -3567,12 +3565,17 @@ const App: React.FC = () => {
       />
 
       {previewChapter && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-10 bg-black/80 backdrop-blur-sm">
-          <div className="bg-white w-full max-w-4xl h-[90vh] flex flex-col rounded-none overflow-hidden border border-black">
-            <div className="bg-black px-6 py-4 flex items-center justify-between border-b border-black">
-              <div className="flex items-center gap-3 min-w-0 pr-4">
-                <Info className="w-5 h-5 text-white shrink-0" />
-                <h2 className="text-sm md:text-base font-mono uppercase tracking-widest font-bold text-white truncate">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 md:p-10 bg-[#0A0A0A]/45"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewChapter(null);
+          }}
+        >
+          <div className="bg-white w-full max-w-4xl h-[88vh] flex flex-col overflow-hidden border border-[#BDBDBD] animate-atelier-in">
+            <div className="bg-[#F5F5F5] px-6 py-4 flex items-center justify-between border-b border-[#D9D9D9]">
+              <div className="flex items-center gap-2.5 min-w-0 pr-4">
+                <Info className="w-4 h-4 text-[#595959] shrink-0" />
+                <h2 className="font-serif text-base font-medium text-[#0A0A0A] truncate">
                   章节原文预览 · {previewChapter.title || previewChapter.fileName}
                 </h2>
               </div>
@@ -3580,12 +3583,12 @@ const App: React.FC = () => {
                 type="button"
                 onClick={() => setPreviewChapter(null)}
                 aria-label="关闭原文预览"
-                className="p-2 hover:bg-neutral-800 rounded-none transition-colors text-neutral-400 hover:text-white border border-transparent hover:border-white/20 shrink-0"
+                className="p-1.5 hover:bg-[#F0F0F0] transition-colors text-[#595959] hover:text-[#0A0A0A] shrink-0"
               >
-                <X className="w-6 h-6" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-8 md:p-12 font-sans text-black leading-relaxed bg-white">
+            <div className="flex-1 overflow-y-auto p-8 md:p-12 text-[#1A1A1A] leading-relaxed bg-white custom-scrollbar">
               <div className="max-w-2xl mx-auto">
                 {previewChapter.content && /<[a-z][\s\S]*>/i.test(previewChapter.content) ? (
                   <EpubFinishedPreview
@@ -3619,7 +3622,7 @@ const App: React.FC = () => {
                 )}
               </div>
             </div>
-            <div className="bg-white px-6 py-4 flex items-center justify-center border-t border-black text-black font-mono text-[10px] uppercase tracking-widest font-bold">
+            <div className="bg-[#F5F5F5] px-6 py-3 flex items-center justify-center border-t border-[#D9D9D9] text-[#595959] font-mono text-[11px] tracking-wider">
               此为按原书样式渲染的 EPUB 章节原文。
             </div>
           </div>

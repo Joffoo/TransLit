@@ -147,7 +147,7 @@ export enum AppStatus {
 
 export type ReasoningEffort = 'default' | 'none' | 'minimal' | 'low' | 'medium' | 'high';
 
-export type DecisionModelProvider = 'gemini-decision-2';
+export type DecisionModelProvider = 'gemini-decision-2' | 'jev';
 
 export interface DecisionModelConfig {
   enabled: boolean;
@@ -155,6 +155,22 @@ export interface DecisionModelConfig {
   apiKey: string;
   modelName: string;
   baseUrl?: string;
+}
+
+export interface DecisionModelProfile {
+  id: string;
+  name: string;
+  provider: DecisionModelProvider;
+  baseUrl: string;
+  apiKey: string;
+  modelName: string;
+  updatedAt: number;
+}
+
+export interface DecisionModelProfileStore {
+  enabled: boolean;
+  activeProfileId: string | null;
+  profiles: DecisionModelProfile[];
 }
 
 export interface AppConfig {

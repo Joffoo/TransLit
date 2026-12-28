@@ -1,4 +1,4 @@
-import { DecisionModelConfig } from '../types';
+import { DecisionModelConfig, DecisionModelProvider } from '../types';
 import {
   FetchTransportHints,
   FetchTransportOptions,
@@ -7,7 +7,25 @@ import {
 
 export const DEFAULT_DECISION_BASE_URL = 'https://generativelanguage.googleapis.com';
 export const DEFAULT_DECISION_MODEL = 'gemini-decision-2';
+export const DEFAULT_JEV_BASE_URL = 'https://api.typesafe.ai';
+export const DEFAULT_JEV_MODEL = 'jev-latest';
 export const MAX_DECISION_QUESTIONS_PER_BATCH = 100;
+
+export function getDecisionProviderDefaults(provider: DecisionModelProvider = 'gemini-decision-2'): {
+  baseUrl: string;
+  modelName: string;
+} {
+  if (provider === 'jev') {
+    return {
+      baseUrl: DEFAULT_JEV_BASE_URL,
+      modelName: DEFAULT_JEV_MODEL,
+    };
+  }
+  return {
+    baseUrl: DEFAULT_DECISION_BASE_URL,
+    modelName: DEFAULT_DECISION_MODEL,
+  };
+}
 
 export interface DecisionChoiceQuestion {
   type: 'choice';
@@ -68,15 +86,35 @@ export interface DecisionModelServiceOptions extends FetchTransportOptions {
   maxQuestionsPerBatch?: number;
 }
 
-export function buildDecisionsEndpointUrl(rawBaseUrl?: string): string {
+export function buildDecisionsEndpointUrl(
+  rawBaseUrl?: string,
+  provider: DecisionModelProvider = 'gemini-decision-2'
+): string {
   let cleanBase = (rawBaseUrl || '').trim().replace(/\/+$/, '');
   if (!cleanBase) {
-    return `${DEFAULT_DECISION_BASE_URL}/v1beta/decisions`;
+    return provider === 'jev'
+      ? `${DEFAULT_JEV_BASE_URL}/v1/systemone`
+      : `${DEFAULT_DECISION_BASE_URL}/v1beta/decisions`;
   }
   if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(cleanBase) && !cleanBase.startsWith('/')) {
     const isLocal = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::\d+)?(?:\/|$)/i.test(cleanBase);
     cleanBase = `${isLocal ? 'http' : 'https'}://${cleanBase}`;
   }
+
+  if (provider === 'jev') {
+    if (
+      /\/v1\/systemone$/i.test(cleanBase) ||
+      /\/systemone$/i.test(cleanBase) ||
+      /\/decisions$/i.test(cleanBase)
+    ) {
+      return cleanBase;
+    }
+    if (/\/v1$/i.test(cleanBase)) {
+      return `${cleanBase}/systemone`;
+    }
+    return `${cleanBase}/v1/systemone`;
+  }
+
   if (/\/v1beta\/decisions$/i.test(cleanBase) || /\/decisions$/i.test(cleanBase)) {
     return cleanBase;
   }
@@ -84,6 +122,35 @@ export function buildDecisionsEndpointUrl(rawBaseUrl?: string): string {
     return `${cleanBase}/decisions`;
   }
   return `${cleanBase}/v1beta/decisions`;
+}
+
+function serializeQuestionsForProvider(
+  questions: Record<string, DecisionQuestion>,
+  provider: DecisionModelProvider
+): Record<string, unknown> {
+  if (provider !== 'jev') {
+    return questions;
+  }
+  const mapped: Record<string, unknown> = {};
+  for (const [qid, q] of Object.entries(questions)) {
+    if (q.type === 'noul') {
+      mapped[qid] = {
+        type: 'noul',
+        instructions: q.instructions,
+        criteria: {
+          true: q.criteria.true_description,
+          false: q.criteria.false_description,
+        },
+      };
+    } else {
+      mapped[qid] = {
+        type: 'choice',
+        instructions: q.instructions,
+        criteria: q.criteria,
+      };
+    }
+  }
+  return mapped;
 }
 
 function clampUnitInterval(value: unknown, fallback = 0): number {
@@ -100,8 +167,16 @@ function parseDecisionAnswer(
 
   if (rawType === 'choice') {
     const probabilities: Record<string, number> = {};
-    if (raw?.probabilities && typeof raw.probabilities === 'object') {
-      for (const [label, prob] of Object.entries(raw.probabilities)) {
+    const rawProbs = raw?.probabilities ?? raw?.probs;
+    if (Array.isArray(rawProbs) && question.type === 'choice') {
+      const optionKeys = Object.keys(question.criteria);
+      optionKeys.forEach((label, idx) => {
+        if (idx < rawProbs.length) {
+          probabilities[label] = clampUnitInterval(rawProbs[idx], 0);
+        }
+      });
+    } else if (rawProbs && typeof rawProbs === 'object') {
+      for (const [label, prob] of Object.entries(rawProbs)) {
         probabilities[label] = clampUnitInterval(prob, 0);
       }
     }
@@ -239,6 +314,7 @@ export class DecisionModelService {
   }
 
   private async executeSingleBatch(
+    provider: DecisionModelProvider,
     endpointUrl: string,
     apiKey: string,
     model: string,
@@ -246,17 +322,30 @@ export class DecisionModelService {
     questions: Record<string, DecisionQuestion>,
     signal?: AbortSignal
   ): Promise<{ answers: Record<string, DecisionAnswer>; usage: DecisionsUsage }> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(provider === 'jev'
+        ? { Authorization: `Bearer ${apiKey}` }
+        : { 'x-goog-api-key': apiKey }),
+    };
+
+    const payload =
+      provider === 'jev'
+        ? {
+            model,
+            state: input,
+            questions: serializeQuestionsForProvider(questions, provider),
+          }
+        : {
+            model,
+            input,
+            questions,
+          };
+
     const init: RequestInit = {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        model,
-        input,
-        questions,
-      }),
+      headers,
+      body: JSON.stringify(payload),
     };
     if (signal) {
       init.signal = signal;
@@ -328,8 +417,13 @@ export class DecisionModelService {
       throw new Error('Decision Model API Key is required.');
     }
 
-    const endpointUrl = buildDecisionsEndpointUrl(this.config.baseUrl);
-    const model = (request.model || this.config.modelName || DEFAULT_DECISION_MODEL).trim() || DEFAULT_DECISION_MODEL;
+    const provider: DecisionModelProvider =
+      this.config.provider === 'jev' ? 'jev' : 'gemini-decision-2';
+    const providerDefaults = getDecisionProviderDefaults(provider);
+    const endpointUrl = buildDecisionsEndpointUrl(this.config.baseUrl, provider);
+    const model =
+      (request.model || this.config.modelName || providerDefaults.modelName).trim() ||
+      providerDefaults.modelName;
     const effectiveSignal = request.signal ?? this.abortSignal;
 
     const allAnswers: Record<string, DecisionAnswer> = {};
@@ -346,6 +440,7 @@ export class DecisionModelService {
       const batchResult = await this.retry(
         () =>
           this.executeSingleBatch(
+            provider,
             endpointUrl,
             apiKey,
             model,
