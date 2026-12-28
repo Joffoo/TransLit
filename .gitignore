@@ -68,3 +68,10 @@ skills-lock.json
 
 # Local test EPUB samples and CLI preview outputs
 .local-samples/
+
+# Qoder IDE temp inputs
+.qoder-input-files/
+.qoder-input-images/
+
+# Promo video production workspace
+video-promo/
