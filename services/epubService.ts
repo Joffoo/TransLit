@@ -728,10 +728,22 @@ export class EpubService {
       }
     }
 
+    const navFilePaths = new Set<string>();
+    for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
+      if (item.localName === 'item') {
+        const props = item.getAttribute('properties');
+        const href = item.getAttribute('href');
+        if (href && props && props.split(/\s+/).includes('nav')) {
+          navFilePaths.add(normalizeEpubFilePath(href));
+        }
+      }
+    }
+
     const navItem = opfDoc.querySelector('manifest > item[properties~="nav"]');
     if (navItem) {
       const navHref = navItem.getAttribute('href');
       if (navHref) {
+        navFilePaths.add(normalizeEpubFilePath(navHref));
         const navHtml = readEntryText(opfDir + navHref);
         if (navHtml !== undefined) {
           const navDoc = parseHtmlDocument(navHtml);
@@ -919,6 +931,7 @@ export class EpubService {
 
       const internalizedNotes = chapterRes ? chapterRes.internalizedFootnotes : {};
       const isFootnoteSource = footnoteResolution.footnoteSourceFiles.has(normHref);
+      const isNavDocument = navFilePaths.has(normHref);
       const rawChapter: Chapter = {
         id,
         index: chapters.length,
@@ -928,11 +941,17 @@ export class EpubService {
         markdown: '',
         slottedMarkdown: '',
         isTocPoint,
+        isNavDocument,
         isFootnoteSource,
-        isSystemProtected: isFootnoteSource,
+        isSystemProtected: isFootnoteSource || isNavDocument,
         internalizedFootnotes: internalizedNotes
       };
-      const classified = this.pageClassifier.classifyChapterLocal(rawChapter, isFootnoteSource, doc);
+      const classified = this.pageClassifier.classifyChapterLocal(
+        rawChapter,
+        isFootnoteSource,
+        doc,
+        isNavDocument
+      );
       const domExtraction = this.domMutationEngine.extractTranslatablePayloadFromDoc(
         doc,
         internalizedNotes,
@@ -1433,6 +1452,225 @@ export class EpubService {
     return notePngBytes;
   }
 
+  private extractReadableHeadingText(el: Element): string {
+    const doc = el.ownerDocument;
+    const clone = el.cloneNode(true) as Element;
+    for (const node of Array.from(clone.getElementsByTagName('*')).reverse()) {
+      const tag = (node.tagName || '').toUpperCase();
+      const cls = node.getAttribute('class') || '';
+      const clsTokens = cls.split(/\s+/);
+      const epubType = (
+        node.getAttribute('epub:type') ||
+        node.getAttribute('role') ||
+        ''
+      ).toLowerCase();
+      if (tag === 'RT' || tag === 'RP' || tag === 'RTC') {
+        node.remove();
+        continue;
+      }
+      if (clsTokens.includes('bilingual-source')) {
+        node.remove();
+        continue;
+      }
+      if (
+        tag === 'ASIDE' &&
+        (clsTokens.includes('footnote-popup') || /\b(footnote|doc-footnote|endnote|doc-endnote)\b/.test(epubType))
+      ) {
+        node.remove();
+        continue;
+      }
+      if (
+        tag === 'A' &&
+        (clsTokens.includes('noteref') || /\bnoteref\b/.test(epubType))
+      ) {
+        node.remove();
+        continue;
+      }
+      if (tag === 'BR' && doc) {
+        node.replaceWith(doc.createTextNode(' '));
+      }
+    }
+    return (clone.textContent || '').replace(/[\s\u00a0]+/g, ' ').trim();
+  }
+
+  private resolveBilingualTargetElement(el: Element): Element {
+    if (el.classList.contains('bilingual-source')) {
+      const parent = el.parentElement;
+      if (parent && parent.classList.contains('bilingual-pair')) {
+        for (const child of Array.from(parent.children)) {
+          if (child.classList.contains('bilingual-target')) {
+            return child;
+          }
+        }
+      }
+      if (el.nextElementSibling?.classList.contains('bilingual-target')) {
+        return el.nextElementSibling;
+      }
+      if (el.previousElementSibling?.classList.contains('bilingual-target')) {
+        return el.previousElementSibling;
+      }
+    }
+    if (el.classList.contains('bilingual-pair')) {
+      for (const child of Array.from(el.children)) {
+        if (child.classList.contains('bilingual-target')) {
+          return child;
+        }
+      }
+    }
+    return el;
+  }
+
+  private isHeadingNodeForToc(el: Element): boolean {
+    if (
+      el.closest('.bilingual-source') ||
+      el.closest('aside') ||
+      el.hasAttribute('data-footnote-internalized')
+    ) {
+      return false;
+    }
+    const role = (el.getAttribute('data-translit-role') || '').toLowerCase();
+    if (
+      role === 'kicker' ||
+      role === 'subtitle' ||
+      role === 'meta' ||
+      role === 'body' ||
+      role === 'quote-line' ||
+      role === 'epigraph' ||
+      role === 'verse' ||
+      role === 'caption' ||
+      role === 'hanging'
+    ) {
+      return false;
+    }
+    if (role === 'h1' || role === 'h2' || role === 'h3' || role === 'h4') {
+      return true;
+    }
+    const tag = (el.tagName || '').toUpperCase();
+    return tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || tag === 'H5' || tag === 'H6';
+  }
+
+  private findFirstHeadingInSubtree(root: Element): Element | null {
+    for (const desc of Array.from(root.getElementsByTagName('*'))) {
+      if (this.isHeadingNodeForToc(desc)) {
+        return desc;
+      }
+    }
+    return null;
+  }
+
+  private resolveHeadingTextForAnchorElement(el: Element): string | null {
+    const resolved = this.resolveBilingualTargetElement(el);
+    if (this.isHeadingNodeForToc(resolved)) {
+      const text = this.extractReadableHeadingText(resolved);
+      return text || null;
+    }
+
+    const resolvedTag = (resolved.tagName || '').toUpperCase();
+    if (
+      resolvedTag === 'SECTION' ||
+      resolvedTag === 'DIV' ||
+      resolvedTag === 'ARTICLE' ||
+      resolvedTag === 'HEADER' ||
+      resolvedTag === 'HGROUP' ||
+      resolvedTag === 'MAIN' ||
+      resolvedTag === 'BODY'
+    ) {
+      const nestedHeading = this.findFirstHeadingInSubtree(resolved);
+      if (nestedHeading) {
+        const text = this.extractReadableHeadingText(nestedHeading);
+        if (text) return text;
+      }
+    }
+
+    const directText = this.extractReadableHeadingText(resolved);
+    if (!directText) {
+      let ancestor: Element | null = el.parentElement;
+      for (let depth = 0; depth < 3 && ancestor; depth++) {
+        const ancTag = (ancestor.tagName || '').toUpperCase();
+        if (ancTag === 'BODY' || ancTag === 'SECTION' || ancTag === 'DIV') break;
+        const ancResolved = this.resolveBilingualTargetElement(ancestor);
+        if (this.isHeadingNodeForToc(ancResolved)) {
+          const text = this.extractReadableHeadingText(ancResolved);
+          if (text) return text;
+        }
+        ancestor = ancestor.parentElement;
+      }
+
+      let sibling: Element | null = el.nextElementSibling;
+      let steps = 0;
+      while (sibling && steps < 5) {
+        steps++;
+        const sibResolved = this.resolveBilingualTargetElement(sibling);
+        if (this.isHeadingNodeForToc(sibResolved)) {
+          const text = this.extractReadableHeadingText(sibResolved);
+          if (text) return text;
+        }
+        const nested = this.findFirstHeadingInSubtree(sibResolved);
+        if (nested) {
+          const text = this.extractReadableHeadingText(nested);
+          if (text) return text;
+        }
+        const sibText = this.extractReadableHeadingText(sibResolved);
+        if (sibText.length > 0) {
+          if (sibText.length <= 120) return sibText;
+          break;
+        }
+        sibling = sibling.nextElementSibling;
+      }
+      return null;
+    }
+
+    if (directText.length <= 120) {
+      return directText;
+    }
+    return null;
+  }
+
+  private extractTocHeadingsFromChapterHtml(xhtml: string): {
+    rootTitle?: string;
+    anchorTitles: Map<string, string>;
+  } {
+    const doc = parseHtmlDocument(xhtml);
+    const anchorTitles = new Map<string, string>();
+    if (!doc.body) {
+      return { anchorTitles };
+    }
+
+    let rootTitle: string | undefined;
+    const firstHeading = this.findFirstHeadingInSubtree(doc.body);
+    if (firstHeading) {
+      const text = this.extractReadableHeadingText(firstHeading);
+      if (text) {
+        rootTitle = text;
+      }
+    }
+
+    for (const el of Array.from(doc.getElementsByTagName('*'))) {
+      const id = (el.getAttribute('id') || '').trim();
+      const name = (el.tagName || '').toUpperCase() === 'A' ? (el.getAttribute('name') || '').trim() : '';
+      const key = id || name;
+      if (!key || anchorTitles.has(key)) continue;
+      const headingText = this.resolveHeadingTextForAnchorElement(el);
+      if (headingText) {
+        anchorTitles.set(key, headingText);
+      }
+    }
+
+    return { rootTitle, anchorTitles };
+  }
+
+  private isTocNavElement(el: Element): boolean {
+    if (el.localName !== 'nav') return false;
+    const epubType =
+      el.getAttribute('epub:type') ||
+      el.getAttributeNS('http://www.idpf.org/2007/ops', 'type') ||
+      '';
+    if (epubType.split(/\s+/).includes('toc')) return true;
+    const role = el.getAttribute('role') || '';
+    if (role.split(/\s+/).includes('doc-toc')) return true;
+    return el.getAttribute('id') === 'toc';
+  }
+
   public async generateEpubVariantsFromBuffer(
     chapters: Chapter[],
     zipBuffer: ArrayBuffer | Uint8Array,
@@ -1446,7 +1684,8 @@ export class EpubService {
     variants: Array<{ mode: BilingualMode; wereadMode: boolean; suffix: string }> = [
       { mode: 'none', wereadMode: true, suffix: '' }
     ],
-    bookStyleRoles?: BookStyleRoleMap
+    bookStyleRoles?: BookStyleRoleMap,
+    fallbackTocTitles?: Record<string, string>
   ): Promise<Array<{ mode: BilingualMode; wereadMode: boolean; suffix: string; data: Uint8Array }>> {
     const isChinese = targetLanguage.toLowerCase().includes('chinese');
     const rawBytes = zipBuffer instanceof Uint8Array ? zipBuffer : new Uint8Array(zipBuffer);
@@ -1485,63 +1724,84 @@ export class EpubService {
         !footnoteSourceFileSet.has(normalizeEpubFilePath(fn))
     );
 
-    if (safeExcludeFileNames.length > 0) {
-      const currentOpf = readText(opfPath);
-      if (currentOpf !== undefined) {
-        const opfDoc = parseXmlDocument(currentOpf);
-        const normalizeExcludePath = (raw: string): string => {
-          let decoded = raw.split('#')[0];
-          try {
-            decoded = decodeURIComponent(decoded);
-          } catch {
-          }
-          return normalizeEpubFilePath(decoded);
-        };
-        const excludeSet = new Set(safeExcludeFileNames.map(normalizeExcludePath));
-        const idsToRemove = new Set<string>();
-        let ncxHref: string | null = null;
-        let navHref: string | null = null;
+    let ncxHref: string | null = null;
+    let navHref: string | null = null;
+    const navFileSet = new Set<string>();
 
+    const currentOpf = readText(opfPath);
+    if (currentOpf !== undefined) {
+      const opfDoc = parseXmlDocument(currentOpf);
+      const normalizeExcludePath = (raw: string): string => {
+        let decoded = raw.split('#')[0];
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {
+        }
+        return normalizeEpubFilePath(decoded);
+      };
+      const excludeSet = new Set(safeExcludeFileNames.map(normalizeExcludePath));
+      const idsToRemove = new Set<string>();
+      const navItemIds = new Set<string>();
+
+      for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
+        if (item.localName === 'item') {
+          const href = item.getAttribute('href');
+          const id = item.getAttribute('id');
+          const properties = item.getAttribute('properties');
+          const isNavItem = Boolean(properties && properties.split(/\s+/).includes('nav'));
+
+          if (isNavItem) {
+            if (id) navItemIds.add(id);
+            if (href) {
+              navHref = navHref || href;
+              navFileSet.add(normalizeExcludePath(href));
+            }
+          } else if (excludeSet.size > 0 && href && id && excludeSet.has(normalizeExcludePath(href))) {
+            idsToRemove.add(id);
+            item.remove();
+            removedPaths.add(opfDir + href);
+            removedPaths.add(opfDir + normalizeExcludePath(href));
+          }
+        }
+      }
+
+      let tocId: string | null = null;
+      for (const ref of Array.from(opfDoc.querySelectorAll('*'))) {
+        if (ref.localName === 'spine') {
+          tocId = ref.getAttribute('toc');
+        } else if (ref.localName === 'itemref') {
+          const idref = ref.getAttribute('idref');
+          if (idref && navItemIds.has(idref)) {
+            ref.setAttribute('linear', 'no');
+          } else if (idref && idsToRemove.has(idref)) {
+            ref.remove();
+          }
+        }
+      }
+
+      if (tocId) {
         for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
-          if (item.localName === 'item') {
-            const href = item.getAttribute('href');
-            const id = item.getAttribute('id');
-            const properties = item.getAttribute('properties');
-
-            if (href && id && excludeSet.has(normalizeExcludePath(href))) {
-              idsToRemove.add(id);
-              item.remove();
-              removedPaths.add(opfDir + href);
-              removedPaths.add(opfDir + normalizeExcludePath(href));
-            }
-
-            if (properties && properties.split(/\s+/).includes('nav')) {
-              navHref = href;
-            }
+          if (item.localName === 'item' && item.getAttribute('id') === tocId) {
+            ncxHref = item.getAttribute('href');
+            break;
           }
         }
-
-        let tocId: string | null = null;
-        for (const ref of Array.from(opfDoc.querySelectorAll('*'))) {
-          if (ref.localName === 'spine') {
-            tocId = ref.getAttribute('toc');
-          } else if (ref.localName === 'itemref') {
-            const idref = ref.getAttribute('idref');
-            if (idref && idsToRemove.has(idref)) {
-              ref.remove();
-            }
+      }
+      if (!ncxHref) {
+        for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
+          if (
+            item.localName === 'item' &&
+            item.getAttribute('media-type') === 'application/x-dtbncx+xml'
+          ) {
+            ncxHref = item.getAttribute('href');
+            break;
           }
         }
+      }
 
-        if (tocId) {
-          for (const item of Array.from(opfDoc.querySelectorAll('*'))) {
-            if (item.localName === 'item' && item.getAttribute('id') === tocId) {
-              ncxHref = item.getAttribute('href');
-              break;
-            }
-          }
-        }
+      textOverrides[opfPath] = this.ensureOpfEpub3Metadata(serializeXmlNode(opfDoc), false);
 
+      if (excludeSet.size > 0) {
         const isExcluded = (link: string | null, baseDocHref: string | null) => {
           if (!link) return false;
           const resolvedLink = baseDocHref
@@ -1556,8 +1816,6 @@ export class EpubService {
           }
           return false;
         };
-
-        textOverrides[opfPath] = this.ensureOpfEpub3Metadata(serializeXmlNode(opfDoc), false);
 
         if (ncxHref) {
           const ncxPath = opfDir + ncxHref;
@@ -1688,6 +1946,10 @@ export class EpubService {
 
     const notePngBytes = variants.some((v) => v.wereadMode) ? this.decodeNoteIconBytes() : null;
     const chapterCache = new Map<string, Uint8Array | null>();
+    const chapterTocHeadings = new Map<
+      string,
+      { rootTitle?: string; anchorTitles: Map<string, string> }
+    >();
 
     const wrapBodyAsFullXhtml = (
       originalXhtml: string,
@@ -1724,6 +1986,15 @@ export class EpubService {
       const fullPath = opfDir + ch.fileName;
       const originalXhtml = readText(fullPath);
       if (originalXhtml === undefined) continue;
+
+      const normFile = normalizeEpubFilePath(ch.fileName);
+      if (
+        ch.isNavDocument ||
+        ch.classification?.disposition === 'system_toc' ||
+        navFileSet.has(normFile)
+      ) {
+        continue;
+      }
 
       const depth = ch.fileName.split('/').length - 1;
       const cssRelPath = (depth > 0 ? '../'.repeat(depth) : '') + 'translit.css';
@@ -1791,6 +2062,7 @@ export class EpubService {
         uniqueSpecs
       );
 
+      let canonicalTranslatedHtml: string | null = null;
       for (const spec of uniqueSpecs) {
         const specKey = `${spec.bilingualMode}|${spec.wereadMode ? 1 : 0}`;
         const mutatedRes = mutatedMap.get(specKey);
@@ -1808,6 +2080,126 @@ export class EpubService {
               );
         const fullXhtml = wrapBodyAsFullXhtml(originalXhtml, htmlBody, cssRelPath);
         chapterCache.set(`${fullPath}|${specKey}`, strToU8(fullXhtml));
+        if (hasTranslation && (spec.bilingualMode === 'none' || canonicalTranslatedHtml === null)) {
+          canonicalTranslatedHtml = fullXhtml;
+        }
+      }
+
+      if (hasTranslation && canonicalTranslatedHtml !== null) {
+        chapterTocHeadings.set(
+          normFile,
+          this.extractTocHeadingsFromChapterHtml(canonicalTranslatedHtml)
+        );
+      }
+    }
+
+    const resolveTocLabel = (
+      rawLink: string | null,
+      baseDocHref: string,
+      originalLabel: string
+    ): string | null => {
+      if (rawLink) {
+        const resolved = resolveRelativeEpubHref(baseDocHref, rawLink);
+        const normFile = normalizeEpubFilePath(resolved.filePath);
+        const hash = resolved.hash;
+        const entry = chapterTocHeadings.get(normFile);
+        if (entry) {
+          if (hash) {
+            const matchedAnchor = entry.anchorTitles.get(hash);
+            if (matchedAnchor) return matchedAnchor;
+          } else if (entry.rootTitle) {
+            return entry.rootTitle;
+          }
+        }
+        if (fallbackTocTitles) {
+          const fullTarget = hash ? `${normFile}#${hash}` : normFile;
+          if (fallbackTocTitles[fullTarget]) return fallbackTocTitles[fullTarget];
+          if (fallbackTocTitles[rawLink]) return fallbackTocTitles[rawLink];
+          if (originalLabel && fallbackTocTitles[originalLabel]) return fallbackTocTitles[originalLabel];
+        }
+        return null;
+      }
+      if (fallbackTocTitles && originalLabel && fallbackTocTitles[originalLabel]) {
+        return fallbackTocTitles[originalLabel];
+      }
+      return null;
+    };
+
+    if (ncxHref) {
+      const ncxPath = opfDir + ncxHref;
+      const ncxContent = readText(ncxPath);
+      if (ncxContent !== undefined) {
+        const ncxDoc = parseXmlDocument(ncxContent);
+        let ncxModified = false;
+        for (const el of Array.from(ncxDoc.querySelectorAll('*'))) {
+          if (el.localName === 'navPoint') {
+            let navLabelNode: Element | null = null;
+            let contentNode: Element | null = null;
+            for (const child of Array.from(el.children)) {
+              if (child.localName === 'navLabel') navLabelNode = child;
+              else if (child.localName === 'content') contentNode = child;
+            }
+            if (!navLabelNode || !contentNode) continue;
+            const textNode = Array.from(navLabelNode.children).find((c) => c.localName === 'text');
+            if (!textNode) continue;
+            const originalLabel = (textNode.textContent || '').replace(/\s+/g, ' ').trim();
+            const resolvedLabel = resolveTocLabel(
+              contentNode.getAttribute('src'),
+              ncxHref,
+              originalLabel
+            );
+            if (resolvedLabel && resolvedLabel !== originalLabel) {
+              textNode.textContent = resolvedLabel;
+              ncxModified = true;
+            }
+          }
+        }
+        if (ncxModified) {
+          textOverrides[ncxPath] = serializeXmlNode(ncxDoc);
+        }
+      }
+    }
+
+    if (navHref) {
+      const navPath = opfDir + navHref;
+      const navContent = readText(navPath);
+      if (navContent !== undefined) {
+        let navDoc = parseXmlDocument(navContent);
+        if (navDoc.getElementsByTagName('parsererror').length > 0) {
+          navDoc = parseXmlDocument(navContent.replace(/&nbsp;/gi, '&#160;'));
+        }
+        let navModified = false;
+        for (const navEl of Array.from(navDoc.querySelectorAll('*'))) {
+          if (!this.isTocNavElement(navEl)) continue;
+          for (const child of Array.from(navEl.querySelectorAll('*'))) {
+            if (child.localName === 'a') {
+              const originalLabel = (child.textContent || '').replace(/\s+/g, ' ').trim();
+              const resolvedLabel = resolveTocLabel(
+                child.getAttribute('href'),
+                navHref,
+                originalLabel
+              );
+              if (resolvedLabel && resolvedLabel !== originalLabel) {
+                child.textContent = resolvedLabel;
+                navModified = true;
+              }
+            } else if (
+              child.localName === 'span' &&
+              child.parentElement?.localName === 'li' &&
+              child.children.length === 0
+            ) {
+              const originalLabel = (child.textContent || '').replace(/\s+/g, ' ').trim();
+              const resolvedLabel = resolveTocLabel(null, navHref, originalLabel);
+              if (resolvedLabel && resolvedLabel !== originalLabel) {
+                child.textContent = resolvedLabel;
+                navModified = true;
+              }
+            }
+          }
+        }
+        if (navModified) {
+          textOverrides[navPath] = serializeXmlNode(navDoc);
+        }
       }
     }
 
@@ -1911,7 +2303,8 @@ export class EpubService {
     excludeFileNames?: string[],
     bilingualMode: BilingualMode = 'none',
     wereadMode: boolean = false,
-    bookStyleRoles?: BookStyleRoleMap
+    bookStyleRoles?: BookStyleRoleMap,
+    fallbackTocTitles?: Record<string, string>
   ): Promise<Blob> {
     const [variant] = await this.generateEpubVariantsFromBuffer(
       chapters,
@@ -1924,7 +2317,8 @@ export class EpubService {
       cssOverrides,
       excludeFileNames,
       [{ mode: bilingualMode, wereadMode, suffix: '' }],
-      bookStyleRoles
+      bookStyleRoles,
+      fallbackTocTitles
     );
     return new Blob([variant.data.slice()], { type: 'application/epub+zip' });
   }
@@ -1941,7 +2335,8 @@ export class EpubService {
     excludeFileNames?: string[],
     bilingualMode: BilingualMode = 'none',
     wereadMode: boolean = false,
-    bookStyleRoles?: BookStyleRoleMap
+    bookStyleRoles?: BookStyleRoleMap,
+    fallbackTocTitles?: Record<string, string>
   ): Promise<Blob> {
     const zipBytes = await originalZip.generateAsync({
       type: 'uint8array',
@@ -1959,7 +2354,8 @@ export class EpubService {
       excludeFileNames,
       bilingualMode,
       wereadMode,
-      bookStyleRoles
+      bookStyleRoles,
+      fallbackTocTitles
     );
   }
 }

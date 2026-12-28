@@ -21,6 +21,7 @@ const TESTS = [
   'tests/verify_skip_and_reference.ts',
   'tests/verify_sse_streaming.ts',
   'tests/verify_style_classifier.ts',
+  'tests/verify_toc_translation.ts',
   'tests/verify_translation_session.ts',
 ];
 

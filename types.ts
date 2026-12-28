@@ -53,6 +53,7 @@ export interface Chapter {
   isSkippable?: boolean; // Pages to remove completely (Copyright, TOC, Title Page)
   isReference?: boolean; // Pages to keep but NOT translate (References, Notes)
   isTocPoint?: boolean; // Whether this file is an explicit entry in the original TOC
+  isNavDocument?: boolean;
   isFootnoteSource?: boolean; // Standalone footnote file detected by FootnoteResolver
   isSystemProtected?: boolean; // Protected footnote source file (0-Offset placeholder on export)
   classification?: PageClassification; // Two-stage page classifier result

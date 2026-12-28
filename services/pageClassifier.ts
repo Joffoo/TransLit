@@ -59,7 +59,8 @@ export class PageClassifier {
   public classifyChapterLocal(
     chapter: Chapter,
     isKnownFootnoteSource: boolean = false,
-    preParsedDoc?: Document
+    preParsedDoc?: Document,
+    isKnownNavDocument: boolean = false
   ): Chapter {
     const doc = preParsedDoc ?? parseHtmlDocument(chapter.content || '');
     const body = doc.body;
@@ -75,6 +76,18 @@ export class PageClassifier {
         category: 'footnote_source',
         disposition: 'system_footnote_source',
         reason: 'Standalone footnote definition page (auto-internalized & 0-Offset protected)',
+        stage: 'local_rule',
+        confidence: 1.0,
+        isSystemProtected: true
+      };
+      return this.applyClassificationToChapter(chapter, classification);
+    }
+
+    if (chapter.isNavDocument || isKnownNavDocument) {
+      const classification: PageClassification = {
+        category: 'toc',
+        disposition: 'system_toc',
+        reason: 'EPUB 3 Navigation Document (properties="nav")',
         stage: 'local_rule',
         confidence: 1.0,
         isSystemProtected: true
@@ -100,8 +113,8 @@ export class PageClassifier {
     if (this.isDomTocPage(body, lowerTitle, baseFileName, rawText)) {
       const classification: PageClassification = {
         category: 'toc',
-        disposition: 'system_toc',
-        reason: 'Navigation / Table of Contents structure',
+        disposition: 'skip',
+        reason: 'Inline HTML Table of Contents page',
         stage: 'local_rule',
         confidence: 0.98
       };
@@ -259,8 +272,12 @@ export class PageClassifier {
       classification.category === 'footnote_source' ||
       classification.disposition === 'system_footnote_source';
 
+    const isNavDocument =
+      Boolean(chapter.isNavDocument) ||
+      classification.disposition === 'system_toc';
+
     const isSystemProtected = Boolean(
-      isFootnoteSource || classification.isSystemProtected
+      isFootnoteSource || isNavDocument || classification.isSystemProtected
     );
 
     let isSkippable = false;
@@ -287,6 +304,7 @@ export class PageClassifier {
     return {
       ...chapter,
       isFootnoteSource,
+      isNavDocument,
       isSystemProtected,
       isSkippable,
       isReference,

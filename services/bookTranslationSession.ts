@@ -50,6 +50,7 @@ import {
   isChapterEffectivelySkippable,
   isChapterNonTranslatable,
   isFootnoteSourceChapter,
+  isNavDocumentChapter,
   slicePosteriorChunksFromPrecomputed
 } from '../utils/chapterUtils';
 
@@ -1224,7 +1225,7 @@ export class BookTranslationSession {
 
   async toggleChapterSkip(index: number): Promise<boolean> {
     const target = this.chapters[index];
-    if (!target || isFootnoteSourceChapter(target)) return false;
+    if (!target || isFootnoteSourceChapter(target) || isNavDocumentChapter(target)) return false;
 
     const updatedChapters = [...this.chapters];
     const nextSkippable = !isChapterEffectivelySkippable(target, this.config.smartSkip);
@@ -1260,7 +1261,7 @@ export class BookTranslationSession {
 
   async toggleChapterReference(index: number): Promise<boolean> {
     const target = this.chapters[index];
-    if (!target || isFootnoteSourceChapter(target)) return false;
+    if (!target || isFootnoteSourceChapter(target) || isNavDocumentChapter(target)) return false;
 
     const updatedChapters = [...this.chapters];
     const nextReference = !isChapterEffectivelyReference(target, this.config.smartSkip);

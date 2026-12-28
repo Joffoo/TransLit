@@ -11,11 +11,20 @@ export function isFootnoteSourceChapter(
   );
 }
 
+export function isNavDocumentChapter(
+  chapter: Pick<Chapter, 'isNavDocument' | 'classification'>
+): boolean {
+  return Boolean(
+    chapter.isNavDocument ||
+      chapter.classification?.disposition === 'system_toc'
+  );
+}
+
 export function isChapterEffectivelySkippable(
-  chapter: Pick<Chapter, 'isSkippable' | 'isFootnoteSource' | 'classification'>,
+  chapter: Pick<Chapter, 'isSkippable' | 'isFootnoteSource' | 'isNavDocument' | 'classification'>,
   smartSkip: boolean
 ): boolean {
-  if (isFootnoteSourceChapter(chapter)) return false;
+  if (isFootnoteSourceChapter(chapter) || isNavDocumentChapter(chapter)) return false;
   if (!chapter.isSkippable) return false;
   if (chapter.classification?.stage === 'user_override') return true;
   return smartSkip;
@@ -24,11 +33,12 @@ export function isChapterEffectivelySkippable(
 export function isChapterEffectivelyReference(
   chapter: Pick<
     Chapter,
-    'isReference' | 'isSkippable' | 'isFootnoteSource' | 'classification'
+    'isReference' | 'isSkippable' | 'isFootnoteSource' | 'isNavDocument' | 'classification'
   >,
   smartSkip: boolean
 ): boolean {
   if (isFootnoteSourceChapter(chapter)) return false;
+  if (isNavDocumentChapter(chapter)) return true;
   if (isChapterEffectivelySkippable(chapter, smartSkip)) return false;
   if (!chapter.isReference) return false;
   if (chapter.classification?.stage === 'user_override') return true;
@@ -38,12 +48,13 @@ export function isChapterEffectivelyReference(
 export function isChapterNonTranslatable(
   chapter: Pick<
     Chapter,
-    'isReference' | 'isSkippable' | 'isFootnoteSource' | 'classification'
+    'isReference' | 'isSkippable' | 'isFootnoteSource' | 'isNavDocument' | 'classification'
   >,
   smartSkip: boolean
 ): boolean {
   return (
     isFootnoteSourceChapter(chapter) ||
+    isNavDocumentChapter(chapter) ||
     isChapterEffectivelySkippable(chapter, smartSkip) ||
     isChapterEffectivelyReference(chapter, smartSkip)
   );

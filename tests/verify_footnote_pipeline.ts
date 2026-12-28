@@ -238,7 +238,18 @@ async function runSlice2Tests() {
   assert.equal(stage1Chapters[1].isSkippable, true, 'Copyright page sets isSkippable=true');
 
   assert.equal(stage1Chapters[2].classification?.category, 'toc', 'TOC page should be toc');
-  assert.equal(stage1Chapters[2].classification?.disposition, 'system_toc', 'TOC page should default to system_toc');
+  assert.equal(stage1Chapters[2].classification?.disposition, 'skip', 'Inline HTML TOC page should default to skip');
+  assert.equal(stage1Chapters[2].isSkippable, true, 'Inline HTML TOC page sets isSkippable=true');
+
+  const navProtected = classifier.classifyChapterLocal({
+    ...sampleChapters[2],
+    id: 'nav_protected',
+    fileName: 'Text/nav.xhtml',
+    isNavDocument: true
+  });
+  assert.equal(navProtected.classification?.category, 'toc', 'properties="nav" page should be toc');
+  assert.equal(navProtected.classification?.disposition, 'system_toc', 'properties="nav" page should default to system_toc');
+  assert.equal(navProtected.isSystemProtected, true, 'properties="nav" page should be system protected');
 
   assert.equal(stage1Chapters[3].classification?.category, 'ambiguous', 'Transition page should be marked ambiguous for Stage 2 AI');
 
