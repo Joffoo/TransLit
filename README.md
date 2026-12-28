@@ -18,7 +18,7 @@
 
 **TransLit** 是一款纯前端实现的 EPUB 电子书 AI 翻译与排版重构工具。整条解析、页面分类、脚注内化、翻译分包、术语联动、双语对齐与 EPUB 3 重新打包流程完全在浏览器本地完成，采用 **BYOK**（Bring Your Own Key）直连模式，无需自建中转后端即可保护书籍原文与隐私。
 
-应用采用 **Swiss Monochrome**（黑白 e-ink）极简美学与双栏排版预览工坊界面，专注长篇非虚构、社科与文学著作的高保真中文翻译体验。
+应用采用 **Swiss Monochrome**（黑白 e-ink）极简美学，以「首页上传工坊 → 双栏工作台」两段式界面承载「**翻译排版一遍过**」的完整流程，专注长篇非虚构、社科与文学著作的高保真中文翻译体验。
 
 ## 📸 界面预览
 
@@ -53,20 +53,28 @@
 - 🧭 **原书语种自动检测与双阶页面分类**
   - 基于 `franc-min` 结合 OPF `<dc:language>` 自动识别原书语言（同时剥离内部占位符防止干扰统计），并自动将语言名称本地化嵌入提示词。
   - **双阶分类器**（`PageClassifier`）：阶段一基于本地规则毫秒级识别版权页/推广页（跳过）、纯图封面（保持原文）、目录及注脚源文件（锁定保护）；阶段二仅对边缘过渡页以受限并发轻量模型裁决，且严格尊重用户手动覆盖结果。
+- 🧠 **辅助决策模型与智能跳页**（`decisionModelService`）
+  - 可独立配置的决策服务：支持 Gemini `generativelanguage` decisions 端点（密钥经同源代理以 `X-Goog-Api-Key` 头透传）与 JEV 协议，批量下发最多 100 道选择题/布尔题并返回选项概率与置信度。
+  - 开启「**智能跳页**」后，导入阶段即由决策模型完成全书页面智能分类（跳过 / 参考 / 翻译），失败自动回退本地轻量分类；用户手动改判结果始终优先。
 - 🎨 **1-Shot AI 样式分类、纯赫蹏无色自适应排版与多版本导出**
   - **1-Shot AI CSS 语义样式分类器**（`StyleClassifier`）：先对全书 CSS 执行样式普查（`buildBookStyleCensus`）并生成本地零 token 确定性兜底（`deriveLocalStyleRoles`），仅在用户点击“**开始翻译**”后按需触发一次全书 1-Shot AI 语义分类（`classifyBookStyles`），将类名映射为正交排版角色（`h1`~`h4`、`subtitle`、`body`、`quote`、`callout`、`attribution`、`epigraph`、`verse`、`hanging`、`caption`、`meta`、`dropcap`、`emphasis`、`strong`、`code`、`ignore`）；导入 EPUB 与恢复会话零 token 消耗。
   - **纯赫蹏黑白单色主题自适应 CSS**（`buildAdaptiveChineseTypographyCss`）：零硬编码色值（0 hardcoded hex），全面继承阅读器文字与背景色，适配日间/护眼/深色主题；中和西文首字下沉（`dropcap`/`.stickupcap`）、防止引用块嵌套叠框、保留强调与粗体样式（楷体正排斜体）；自动识别原书 `list-style-type: none` / 悬挂缩进 / 手工编号列表并标记 `data-translit-list="none"` 抑制阅读器重复序号（避免 `1. 1.`），同时依原书 CSS `padding-left`/`margin-left` 保留空占位 `<span>` 间距；遇到无自带样式表的原生 EPUB 时，自动生成 `translit.css` 并挂载到清单与章节 `<head>`。
   - **6 种导出变体与 KaTeX MathML**：一键导出或打包全部 6 个版本（**纯译文** / **双语原文在前** / **双语译文在前** × **微信读书专版** / **通用电子版**），保证 `mimetype` 作为 ZIP 首个未压缩条目并保留既有 OPF 元数据属性；回退排版支持块级与行内 LaTeX 渲染为标准 MathML（含货币金额防误匹配保护）。
 - 🤖 **互斥策略模式与持久化断点续传**
-  - **两步翻译与Lit翻译**：支持高精双阶段模式（初译 + 审校润色）与 Lit 单 Pass 模式（UI 开关互斥，避免策略冲突）。
+  - **Lit 单步精译与两步翻译**：默认采用 Lit 单 Pass 精译模式（内置推荐提示词），可选高精双阶段模式（初译 + 审校润色），UI 开关互斥避免策略冲突。
   - **全自动断点续传**：章节正文、图片资产、运行日志、术语库与注脚池实时写入浏览器 `IndexedDB`，配置改动亦会防抖持久化。
+- 🌊 **SSE 流式调用与统一传输层**（`openAiTransport`）
+  - 翻译调用优先走 `chat/completions` SSE 流式输出，并携带 `stream_options.include_usage` 回传分片 token 用量统计；对不支持流式的接口自动回退普通 JSON 响应。
 - 🗂️ **智能术语库管理与章节联动**
-  - 翻译过程中自动增量抽取并按后文语境智能过滤冗余术语，表格视图支持原位重命名冲突检测、搜索筛选与一键“**联动已译章节**”批量回写；变更后不会强制弹窗下载，可随时按需点击导出最新版。
+  - 翻译过程中自动增量抽取并按后文语境智能过滤冗余术语，采用**两级核心/分片术语架构**（全书核心词条 + 分片上下文词条）与静默漂移审计保证全书译名一致；表格视图支持原位重命名冲突检测、搜索筛选与一键“**联动已译章节**”批量回写；变更后不会强制弹窗下载，可随时按需点击导出最新版。
+- 🔍 **翻译后质量审计与批量修复**（`translationQualityAudit` / [QualityAuditPanel.tsx](components/QualityAuditPanel.tsx)）
+  - 本地规则初筛四类问题：**协议标签泄漏**、**行内中外文混杂**、**疑似未译段落**与**乱码字符**（支持自动可清理项一键修复）。
+  - 配置辅助决策模型后自动复核并放行合理误报（术语、专名等），支持单条重译、批量重译与原位手动编辑，忽略词条与忽略问题均持久化保存。
 
 ## 🎨 视觉系统与品牌标识
 
-- **黑白极简秩序**：采用瑞士现代主义网格线与 `Geist` / `Geist Mono` / `Lora` 排版体系，将控制台收拢为底部可折叠状态胶囊，右侧聚焦全屏成书预览。
-- **矢量 Logo**：左上角与水印刷印使用 [logo.svg](logo.svg)，以极简负空间勾勒字母“T”与书页折角轮廓。
+- **黑白极简秩序**：采用瑞士现代主义网格线与 `Plus Jakarta Sans` / `Cormorant Garamond` / `Noto Serif SC` / `IBM Plex Mono` 排版体系；首页为 `LandingAtelier` 上传工坊（e-ink 书页图版 + 当前配置摘要），进入工作台后左栏为可抽宽的章节目录侧栏（窄 / 宽两档与成书预览并排，点选任意行即预览），设置面板收拢为抽屉，右侧聚焦全屏成书预览与质量审计面板。
+- **矢量 Logo**：首页与页眉使用 [logo.svg](logo.svg)，以极简负空间勾勒字母“T”与书页折角轮廓；首页水印以 3% 透明度居中铺设。
 
 ## 🛠️ 本地开发与测试
 
@@ -87,7 +95,7 @@ npm run dev
 ### 3. 类型检查、测试、CLI 审计与生产构建
 ```bash
 npm run lint    # TypeScript 严格检查（含未使用变量与参数检查）
-npm test        # 运行全套自包含核心单元测试（13 项测试）
+npm test        # 运行全套自包含核心单元测试（22 项测试）
 npm run cli     # 命令行质量审计与翻译工具（sample / inspect / classify-styles / render --strict / translate）
 npm run build   # 分包打包生成 dist/
 ```
@@ -103,28 +111,34 @@ TransLit/
 ├── components/
 │   ├── EpubFinishedPreview.tsx     # 沙箱隔离 iframe 预览与交互式脚注浮窗组件
 │   ├── FileUpload.tsx              # EPUB 拖拽上传与进度交互组件
-│   └── SettingsPanel.tsx           # 多 API Profile、语种选择与翻译策略面板
+│   ├── LandingAtelier.tsx          # 首页上传工坊（e-ink 图版、当前配置摘要与入口设置）
+│   ├── QualityAuditPanel.tsx       # 翻译后质量审计面板（初筛、决策模型复核与批量修复）
+│   └── SettingsPanel.tsx           # 多 API Profile、决策模型、语种选择与翻译策略抽屉面板
 ├── scripts/
 │   └── translit-cli.ts             # CLI 抽样、结构检查、样式分类、严格渲染审计与翻译工具
 ├── services/
-│   ├── apiProfileService.ts        # Multi-API 档案存储与旧版配置迁移
+│   ├── apiProfileService.ts        # Multi-API 档案存储、决策模型配置与旧版迁移
+│   ├── bookTranslationSession.ts   # 模块化整书翻译会话编排（分类、分片、术语与审计联动）
+│   ├── decisionModelService.ts     # 辅助决策模型客户端（Gemini decisions / JEV 协议）
 │   ├── domMutationEngine.ts        # 原位 DOM 变异引擎、双向 XHTML 语法屏障与容错对齐
 │   ├── epubService.ts              # EPUB 解压、纯赫蹏无色自适应 CSS 注入、EPUB 3 打包与 KaTeX 渲染
 │   ├── footnotePool.ts             # 槽位封装、双通道切片、六角括号/泄漏注释处理与四级容错
 │   ├── footnoteResolver.ts         # 跨文件/同页注脚拓扑解析与 0-Offset 占位生成
-│   ├── geminiService.ts            # OpenAI 兼容接口调用、代理/直连回退、标题不孤立分包与乱码预警
+│   ├── geminiService.ts            # 翻译调用编排、标题不孤立分包与乱码预警
 │   ├── languageDetectionService.ts # franc-min 文本与 OPF 元数据原书语种识别
-│   ├── pageClassifier.ts           # 双阶页面智能分类器（本地规则 + 受限并发 AI）
+│   ├── openAiTransport.ts          # OpenAI 兼容统一传输层（SSE 流式、代理/直连回退与用量统计）
+│   ├── pageClassifier.ts           # 双阶页面智能分类器（本地规则 + 决策模型/受限并发 AI）
 │   ├── persistenceService.ts       # IndexedDB 会话、章节、图片、日志与术语库持久化
-│   └── styleClassifier.ts          # 全书 CSS 普查、零 token 本地兜底与 1-Shot AI 语义样式分类
+│   ├── styleClassifier.ts          # 全书 CSS 普查、零 token 本地兜底与 1-Shot AI 语义样式分类
+│   └── translationQualityAudit.ts  # 翻译后本地规则质量审计与决策模型批量复核
 ├── utils/
 │   ├── blockProtocol.ts            # 显式块编号协议（[B1]/[B2]... 编解码、# 剥离与顺序重排）
 │   ├── chapterUtils.ts             # 章节跳过、仅参考与注脚源判定工具
 │   ├── domAdapter.ts               # 浏览器原生 DOM 与 Node/jsdom 双端 XML/HTML 适配器
-│   └── glossaryUtils.ts            # 术语表解析、安全正则回写、变化对比与语境去重
+│   └── glossaryUtils.ts            # 术语表解析、两级词条、安全正则回写、变化对比与语境去重
 ├── tests/
-│   ├── run_all.ts                  # 一键运行 13 项核心非 UI 测试入口
-│   ├── verify_*.ts                 # 单元测试（含样式分类、块协议等）与 Playwright UI 测试
+│   ├── run_all.ts                  # 一键运行 22 项核心非 UI 测试入口
+│   ├── verify_*.ts                 # 单元测试（含决策模型、质量审计、样式分类、块协议等）与 Playwright UI 测试
 ├── docs/
 │   ├── screenshots/                # README 高清界面演示截图
 │   ├── adr/                        # 架构决策记录
@@ -144,7 +158,7 @@ TransLit/
 
 **TransLit** is a pure client-side **AI translation and typesetting studio for EPUB e-books**. Parsing, page classification, cross-file footnote internalization, chunked translation, terminology alignment, bilingual weaving, and EPUB 3 packaging all run locally in the browser using the **BYOK (Bring Your Own Key)** model—no backend relay server is required.
 
-The interface follows a **Swiss Monochrome (e-ink inspired)** design system with a live split-screen studio workbench tailored for literary and non-fiction translation into Chinese.
+The interface follows a **Swiss Monochrome (e-ink inspired)** design system—an `LandingAtelier` upload gallery up front, then a split-screen studio workbench with an expandable chapter rail—tailored for literary and non-fiction translation into Chinese.
 
 ## 📸 Studio Screenshots
 
@@ -177,14 +191,22 @@ For design background and translation engineering notes (in Chinese):
   - `FootnotePool` seals citations in opaque `__FN_REF_{id}__` slots with 4-level fallback recovery, supports Chinese hexagonal `〔1〕` and `（脚注 1）` inline restoration, strips leaked inline footnote definitions on the same line, and emits XML-escaped `<aside epub:type="footnote">` popups compatible with WeChat Read and Apple Books.
 - 🧭 **Language Auto-Detection & Two-Stage Page Classifier**
   - Automatically identifies the source language via `franc-min` (with slot stripping so placeholder tokens do not bias short chapters) and OPF `<dc:language>` fallback.
-  - `PageClassifier` applies instant local heuristics (skipping copyright/promo pages, keeping media-only covers untouched, locking footnote source files) and bounded-concurrency lightweight AI verdicts for ambiguous transition pages.
+  - `PageClassifier` applies instant local heuristics (skipping copyright/promo pages, keeping media-only covers untouched, locking footnote source files) and bounded-concurrency lightweight AI verdicts for ambiguous transition pages; manual user overrides always win.
+- 🧠 **Auxiliary Decision Model & Smart Skip** (`decisionModelService`)
+  - An independently configurable decision service supporting the Gemini `generativelanguage` decisions endpoint (API key forwarded via the same-origin proxy as `X-Goog-Api-Key`) and the JEV protocol, batching up to 100 choice/boolean questions with option probabilities and confidence.
+  - With **Smart Skip** enabled, the decision model classifies every page (skip / reference / translate) at import time, automatically falling back to local lightweight classification on failure; manual overrides always take precedence.
 - 🎨 **1-Shot AI Style Classifier, Monochrome Adaptive Heti CSS & 6 Export Editions**
   - **1-Shot AI CSS Semantic Style Classifier** (`StyleClassifier`): Performs a book-wide CSS census (`buildBookStyleCensus`) with a zero-token local deterministic baseline (`deriveLocalStyleRoles`), triggering a single on-demand 1-Shot AI semantic classification (`classifyBookStyles`) only after clicking Translate to map orthogonal roles (`h1`–`h4`, `subtitle`, `body`, `quote`, `callout`, `attribution`, `epigraph`, `verse`, `hanging`, `caption`, `meta`, `dropcap`, `emphasis`, `strong`, `code`, `ignore`)—consuming zero tokens on EPUB import or session resume.
   - **Pure Heti Monochrome Adaptive CSS** (`buildAdaptiveChineseTypographyCss`): Contains zero hardcoded hex colors and inherits reader foreground/background colors across day, sepia, and dark themes; neutralizes Western dropcaps (`dropcap`/`.stickupcap`), prevents nested blockquote double-borders, preserves emphasis/bold semantics (mapping Chinese italics to upright KaiTi), and detects `list-style-type: none` / hanging indents / manually numbered lists to attach `data-translit-list="none"` (suppressing duplicate reader numbering such as `1. 1.`) while keeping empty placeholder `<span>` spacing from original `padding-left`/`margin-left` CSS. Auto-generates and links `translit.css` when an EPUB has no stylesheets.
   - **6 Export Editions & KaTeX MathML**: Exports any single variant or all 6 editions in a bundle (**Monolingual** / **Bilingual Source-First** / **Bilingual Target-First** × **WeChat Read Edition** / **Universal Edition**), ensuring `mimetype` is written as the first uncompressed ZIP entry. Renders block and inline LaTeX formulas via KaTeX MathML in Markdown fallback flows with currency-price safeguards (e.g., `"$10 and $20"` stays plain text).
 - 💾 **Resumable** `IndexedDB` **Persistence & Glossary Sync**
   - Saves chapters, extracted images, token statistics, console logs, glossary entries, and debounced configuration updates in `IndexedDB`.
-  - Supports inline glossary editing with rename collision checks and one-click cascading replacement back into translated chapters.
+  - Supports inline glossary editing with rename collision checks and one-click cascading replacement back into translated chapters, backed by a two-tier core/chapter glossary architecture with silent-drift auditing.
+- 🔍 **Post-Translation Quality Audit & Batch Repair** (`translationQualityAudit` / [QualityAuditPanel.tsx](components/QualityAuditPanel.tsx))
+  - Local heuristics screen four issue kinds: protocol tag leaks, mixed inline foreign words, suspected untranslated segments, and corrupted characters (auto-cleanable items can be fixed with one click).
+  - When a decision model is configured it re-verifies the findings and auto-clears legitimate false positives (terms, proper nouns); supports single-issue and batch retranslation plus in-place manual edits, with ignored terms and issues persisted.
+- 🌊 **SSE Streaming & Unified Transport Layer** (`openAiTransport`)
+  - Translation calls prefer `chat/completions` SSE streaming with `stream_options.include_usage` per-chunk token usage statistics, falling back to plain JSON responses for endpoints without streaming support.
 
 ## 🛠️ Local Development & Verification
 
@@ -196,7 +218,7 @@ For design background and translation engineering notes (in Chinese):
 npm install       # Install dependencies
 npm run dev       # Start local dev server at http://127.0.0.1:3000
 npm run lint      # Run TypeScript check (noUnusedLocals + noUnusedParameters)
-npm test          # Execute self-contained verification suite (13 suites)
+npm test          # Execute self-contained verification suite (22 suites)
 npm run cli       # Run CLI audit & translation tool (sample / inspect / classify-styles / render --strict / translate)
 npm run build     # Build production bundle into dist/
 ```
