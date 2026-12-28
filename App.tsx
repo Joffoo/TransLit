@@ -27,7 +27,8 @@ import {
   Filter,
   ArrowLeftRight,
   Table,
-  List
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import FileUpload from './components/FileUpload';
@@ -123,8 +124,8 @@ const DEFAULT_CONFIG: AppConfig = {
   reasoningEffort: 'default',
   sourceLanguage: 'English',
   additionalContext: '',
-  enableProofreading: true,
-  useRecommendedPrompts: false,
+  enableProofreading: false,
+  useRecommendedPrompts: true,
   smartSkip: true,
   enableGlossary: true
 };
@@ -149,6 +150,10 @@ const App: React.FC = () => {
   const [restoredSession, setRestoredSession] = useState<boolean>(false);
   const [showConfirmReset, setShowConfirmReset] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'preview' | 'chapters' | 'glossary' | 'audit'>('preview');
+  const [isRailExpanded, setIsRailExpanded] = useState(false);
+  useEffect(() => {
+    setIsRailExpanded(false);
+  }, [viewMode, currentFile]);
   const [ignoredAuditTerms, setIgnoredAuditTerms] = useState<string[]>([]);
   const [ignoredAuditIssueIds, setIgnoredAuditIssueIds] = useState<string[]>([]);
   const [restoredAuditIssueIds, setRestoredAuditIssueIds] = useState<string[]>([]);
@@ -1802,7 +1807,7 @@ const App: React.FC = () => {
       />
 
       {!currentFile ? (
-        <div className="flex-1 flex flex-col min-h-0 bg-white">
+        <div className="relative flex-1 flex flex-col min-h-0 bg-white">
           <header className="h-14 px-4 md:px-6 bg-white border-b border-black flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
               <img src={logoUrl} alt="TransLit Logo" className="w-8 h-8 object-contain shrink-0" />
@@ -1851,17 +1856,15 @@ const App: React.FC = () => {
             </div>
           )}
 
-          <main className="flex-1 overflow-y-auto flex flex-col items-center justify-center p-4 sm:p-6 md:p-10 bg-neutral-50/40">
-            <div className="w-full max-w-[620px] space-y-5">
-              <div className="text-center space-y-1.5">
-                <h1 className="text-lg md:text-xl font-bold tracking-wide text-black">
-                  导入 EPUB 电子书，开启纯前端翻译与赫蹏精排
-                </h1>
-                <p className="text-xs text-neutral-500">
-                  本地浏览器直连解析，自动拆解跨文件脚注并保留原书版式结构
-                </p>
-              </div>
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 top-14 bottom-0 overflow-hidden pointer-events-none flex items-center justify-center"
+          >
+            <img src={logoUrl} alt="" className="w-[440px] h-[440px] opacity-[0.03] select-none" />
+          </div>
 
+          <main className="relative flex-1 overflow-y-auto flex flex-col items-center justify-center p-4 sm:p-6 md:p-10 bg-neutral-50/40">
+            <div className="w-full max-w-[620px] space-y-5">
               <FileUpload onFileSelect={handleFileSelect} disabled={isWorking} />
 
               <div className="bg-white border border-neutral-300 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1957,18 +1960,7 @@ const App: React.FC = () => {
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>排版预览</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('chapters')}
-                className={`px-3 py-1.5 text-xs font-mono transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
-                  viewMode === 'chapters'
-                    ? 'bg-black text-white font-bold'
-                    : 'text-neutral-600 hover:text-black'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>章节目录 ({chapters.length})</span>
-              </button>
+
               {config.enableGlossary && (
                 <button
                   type="button"
@@ -2111,9 +2103,9 @@ const App: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('chapters')}
+              onClick={() => setIsRailExpanded((prev) => !prev)}
               className={`px-2.5 py-1 text-xs font-mono shrink-0 ${
-                viewMode === 'chapters' ? 'bg-black text-white font-bold' : 'text-neutral-600'
+                isRailExpanded ? 'bg-black text-white font-bold' : 'text-neutral-600'
               }`}
             >
               目录 ({chapters.length})
@@ -2222,7 +2214,7 @@ const App: React.FC = () => {
             </div>
           )}
 
-          <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <main className="relative flex-1 flex flex-row min-h-0 overflow-hidden">
             {viewMode === 'preview' ? (
               chapters.length === 0 ? (
                 <div className="flex-1 bg-neutral-50 flex flex-col items-center justify-center p-8 text-center">
@@ -2234,8 +2226,8 @@ const App: React.FC = () => {
                   </p>
                 </div>
               ) : (
-                <div className="flex-1 flex min-h-0 overflow-hidden">
-                  {isRailOpen && (
+                <div className={`${isRailExpanded && isRailOpen ? 'hidden md:flex' : 'flex'} flex-1 min-h-0 overflow-hidden`}>
+                  {isRailOpen && !isRailExpanded && (
                     <aside className="hidden md:flex w-64 shrink-0 border-r border-neutral-300 bg-neutral-50/50 flex-col min-h-0">
                       <div className="p-4 border-b border-neutral-300 bg-white space-y-2 shrink-0">
                         <div className="flex items-center justify-between text-xs font-mono">
@@ -2243,6 +2235,15 @@ const App: React.FC = () => {
                           <span className="font-bold text-black">
                             {Math.round(progress)}% ({doneChapterCount}/{chapters.length} 章)
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => setIsRailExpanded(true)}
+                            aria-label="展开章节目录管理"
+                            title="展开章节目录管理"
+                            className="p-1 border border-neutral-300 hover:border-black bg-white text-black"
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                          </button>
                         </div>
                         <div className="h-1.5 bg-neutral-200 w-full overflow-hidden">
                           <div
@@ -2775,8 +2776,34 @@ const App: React.FC = () => {
                   })()}
                 </div>
               )
-            ) : viewMode === 'chapters' ? (
-              <div className="flex-1 bg-neutral-50 p-4 md:p-6 overflow-y-auto custom-scrollbar">
+            ) : null}
+
+            {isRailOpen && isRailExpanded && viewMode === 'preview' && (
+              <div className="order-first flex w-full md:w-[520px] shrink-0 border-r border-neutral-300 bg-neutral-50/50 flex-col min-h-0">
+                <div className="p-4 border-b border-neutral-300 bg-white space-y-2 shrink-0">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-neutral-600">全书进度</span>
+                    <span className="font-bold text-black">
+                      {Math.round(progress)}% ({doneChapterCount}/{chapters.length} 章)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsRailExpanded(false)}
+                      aria-label="收起章节目录管理"
+                      title="收起章节目录管理"
+                      className="p-1 border border-neutral-300 hover:border-black bg-white text-black"
+                    >
+                      <Minimize2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div className="h-1.5 bg-neutral-200 w-full overflow-hidden">
+                    <div
+                      className="h-full bg-black transition-all duration-300"
+                      style={{ width: `${Math.min(100, progress)}%` }}
+                    />
+                  </div>
+                </div>
+              <div className="flex-1 bg-neutral-50 p-4 overflow-y-auto custom-scrollbar">
                 {chapters.length === 0 ? (
                   <div className="h-full min-h-[360px] flex flex-col items-center justify-center">
                     <LogoWatermark />
@@ -2828,6 +2855,8 @@ const App: React.FC = () => {
                           (config.enableProofreading && chapter.proofreadMarkdown)) &&
                         (hasFallbacks || (config.enableProofreading && hasProofreadFallbacks));
 
+                      const isSelected = selectedChapterIndex === idx;
+
                       const provenanceLabel =
                         chapter.classification?.stage === 'decision_model'
                           ? '决策模型'
@@ -2846,8 +2875,11 @@ const App: React.FC = () => {
                         <div
                           key={chapter.id}
                           data-testid="chapter-row"
-                          className={`border rounded-none p-4 transition-colors ${
-                            isFootnoteSource
+                          onClick={() => setSelectedChapterIndex(idx)}
+                          className={`border rounded-none p-4 transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'border-black bg-white'
+                              : isFootnoteSource
                               ? 'bg-amber-50/50 border-amber-300'
                               : isNavDoc
                                 ? 'bg-sky-50/40 border-sky-300'
@@ -2975,6 +3007,7 @@ const App: React.FC = () => {
                             <div className="flex flex-wrap items-center gap-2 text-xs font-mono shrink-0">
                               <select
                                 aria-label={`设置章节 ${chapter.title || idx + 1} 处理策略`}
+                                onClick={(e) => e.stopPropagation()}
                                 value={effectiveDisposition}
                                 disabled={isSystemProtected || isWorking}
                                 onChange={(e) =>
@@ -3000,18 +3033,13 @@ const App: React.FC = () => {
                                 </span>
                               )}
 
-                              <button
-                                type="button"
-                                onClick={() => setPreviewChapter(chapter)}
-                                className="px-2.5 py-1.5 border border-neutral-300 hover:border-black bg-white text-black"
-                              >
-                                预览
-                              </button>
+
 
                               {!isSystemProtected && !isSkipped && !isReference && (
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     chapter.fallbackChunks = detectedFallbacks;
                                     chapter.fallbackProofreadChunks = detectedProofreadFallbacks;
                                     const sourceChunks = splitTextIntoChunks(
@@ -3047,7 +3075,7 @@ const App: React.FC = () => {
 
                           {chapterNewGlossary && (
                             <div className="mt-3 pt-3 border-t border-neutral-200">
-                              <details className="cursor-pointer">
+                              <details className="cursor-pointer" onClick={(e) => e.stopPropagation()}>
                                 <summary className="text-[11px] font-mono text-neutral-500 hover:text-black uppercase tracking-wider focus:outline-none">
                                   查看本章提取术语
                                 </summary>
@@ -3063,7 +3091,10 @@ const App: React.FC = () => {
                   </div>
                 )}
               </div>
-            ) : viewMode === 'audit' ? (
+              </div>
+            )}
+
+            {viewMode === 'audit' ? (
               <div className="flex-1 overflow-y-auto custom-scrollbar flex flex-col">
                 <QualityAuditPanel
                   summary={qualityAuditSummary}
@@ -3105,7 +3136,7 @@ const App: React.FC = () => {
                   }}
                 />
               </div>
-            ) : (
+            ) : viewMode === 'glossary' ? (
               <div className="flex-1 bg-neutral-50 p-4 md:p-6 overflow-y-auto custom-scrollbar">
                 <div className="max-w-4xl mx-auto space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3373,7 +3404,7 @@ const App: React.FC = () => {
                   </div>
                 </div>
               </div>
-            )}
+            ) : null}
           </main>
 
           <footer className="border-t border-neutral-300 bg-neutral-50 shrink-0">

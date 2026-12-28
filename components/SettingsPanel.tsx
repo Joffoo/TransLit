@@ -20,7 +20,8 @@ import {
   Trash2,
   Eye,
   EyeOff,
-  Tag
+  Tag,
+  Languages
 } from 'lucide-react';
 import {
   ApiProfileStore,
@@ -951,7 +952,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
             <div className="space-y-2">
               <label className="block font-mono font-bold text-black uppercase">
-                翻译策略（互斥单选）
+                翻译策略
               </label>
 
               <label
@@ -973,10 +974,7 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                 <div className="space-y-0.5">
                   <div className="font-bold text-black flex items-center gap-1.5">
                     <FileCheck className="w-3.5 h-3.5 shrink-0" />
-                    <span>两步翻译（推荐）</span>
-                  </div>
-                  <div className="text-neutral-600 leading-relaxed">
-                    初译后执行二轮审校润色，适合非虚构与文学长书。
+                    <span>两步翻译</span>
                   </div>
                 </div>
               </label>
@@ -1002,9 +1000,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     <span>Lit 单步精译</span>
                   </div>
-                  <div className="text-neutral-600 leading-relaxed">
-                    使用单轮文学提示词一次完成，速度更快、成本减半。
-                  </div>
                 </div>
               </label>
 
@@ -1025,9 +1020,9 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   className="mt-0.5 accent-black"
                 />
                 <div className="space-y-0.5">
-                  <div className="font-bold text-black">标准直译</div>
-                  <div className="text-neutral-600 leading-relaxed">
-                    基础单轮直译，Token 消耗最少。
+                  <div className="font-bold text-black flex items-center gap-1.5">
+                    <Languages className="w-3.5 h-3.5 shrink-0" />
+                    <span>标准直译</span>
                   </div>
                 </div>
               </label>
@@ -1044,9 +1039,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   <BookA className="w-4 h-4 text-black shrink-0 mt-0.5" />
                   <div>
                     <div className="font-bold text-black">全书术语库</div>
-                    <div className="text-neutral-500 mt-0.5">
-                      自动提取并统一全书人名、专有名词译法
-                    </div>
                   </div>
                 </div>
                 <input
@@ -1068,9 +1060,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   <ScanEye className="w-4 h-4 text-black shrink-0 mt-0.5" />
                   <div>
                     <div className="font-bold text-black">智能跳页</div>
-                    <div className="text-neutral-500 mt-0.5">
-                      自动跳过版权页与冗余目录，保护纯图与注释源文件
-                    </div>
                   </div>
                 </div>
                 <input
@@ -1087,9 +1076,6 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
               <label className="block font-mono font-bold text-black uppercase">
                 书籍背景与补充说明
               </label>
-              <p className="text-[11px] text-neutral-500">
-                填写人名定名、体裁或文风要求，全书生效。
-              </p>
               <textarea
                 value={config.additionalContext}
                 onChange={(e) => handleChange('additionalContext', e.target.value)}
