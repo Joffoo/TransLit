@@ -17,7 +17,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
         setError(null);
         onFileSelect(file);
       } else {
-        setError("请上传有效的 .epub 电子书文件");
+        setError('请上传有效的 .epub 电子书文件');
       }
     }
     event.target.value = '';
@@ -42,11 +42,11 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    
+
     if (e.currentTarget.contains(e.relatedTarget as Node)) {
       return;
     }
-    
+
     setIsDragging(false);
   };
 
@@ -64,7 +64,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
         setError(null);
         onFileSelect(file);
       } else {
-        setError("请上传有效的 .epub 电子书文件");
+        setError('请上传有效的 .epub 电子书文件');
       }
     }
   };
@@ -75,13 +75,13 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`border border-dashed rounded-none transition-all duration-300 group
-        ${disabled 
-          ? 'opacity-50 cursor-not-allowed border-neutral-300 bg-neutral-50' 
-          : isDragging 
-            ? 'border-black bg-neutral-100 ring-1 ring-black' 
-            : 'border-black hover:border-black hover:bg-neutral-50 bg-white'
-        }`}
+      className={`border border-dashed rounded-none transition-colors group ${
+        disabled
+          ? 'opacity-50 cursor-not-allowed border-neutral-300 bg-neutral-50'
+          : isDragging
+            ? 'border-black bg-neutral-100 ring-1 ring-black'
+            : 'border-black hover:bg-neutral-50 bg-white'
+      }`}
     >
       <input
         type="file"
@@ -91,31 +91,40 @@ const FileUpload: React.FC<FileUploadProps> = ({ onFileSelect, disabled }) => {
         className="hidden"
         id="epub-upload"
       />
-      <label 
-        htmlFor="epub-upload" 
-        className={`flex flex-col items-center justify-center w-full p-8 gap-4 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+      <label
+        htmlFor="epub-upload"
+        className={`flex flex-col items-center justify-center text-center w-full p-8 md:p-10 gap-4 ${
+          disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+        }`}
       >
-        <div className={`p-4 rounded-none border border-black shrink-0 transition-all duration-300 ${isDragging ? 'bg-black scale-110' : 'bg-white group-hover:bg-black group-hover:scale-105'}`}>
-          {isDragging ? (
-            <FileUp className={`w-8 h-8 text-white`} />
-          ) : (
-            <Upload className="w-8 h-8 text-black group-hover:text-white transition-colors" />
-          )}
+        <div
+          className={`w-14 h-14 border border-black rounded-none flex items-center justify-center shrink-0 transition-colors ${
+            isDragging
+              ? 'bg-black text-white'
+              : 'bg-white text-black group-hover:bg-black group-hover:text-white'
+          }`}
+        >
+          {isDragging ? <FileUp className="w-7 h-7" /> : <Upload className="w-7 h-7" />}
         </div>
-        
-        <div className="flex flex-col items-center text-center">
-          <h3 className={`font-mono uppercase tracking-widest text-lg font-medium transition-colors ${isDragging ? 'text-black' : 'text-black'}`}>
-            {isDragging ? "释放立即上传" : "上传 EPUB 电子书"}
+
+        <div className="space-y-1">
+          <h3 className="font-mono uppercase tracking-widest text-base font-bold text-black">
+            {isDragging ? '释放立即上传' : '上传 EPUB 电子书'}
           </h3>
-          <p className={`text-sm mt-1.5 font-mono transition-colors ${isDragging ? 'text-black' : 'text-neutral-500'}`}>
-            {isDragging ? "松开鼠标开始解析" : "点击选择或拖拽 EPUB 文件到此处"}
+          <p className="text-xs text-neutral-500">
+            {isDragging ? '松开鼠标开始解析' : '点击选择或拖拽本地 .epub 文件到此处'}
           </p>
-          {error && (
-            <p className="text-sm mt-3 text-white font-mono bg-black px-3 py-1 rounded-none border border-black">
-              {error}
-            </p>
-          )}
         </div>
+
+        <span className="px-4 py-2 bg-black text-white text-xs font-mono font-bold uppercase tracking-wider group-hover:bg-neutral-800 transition-colors">
+          选择本地 .epub 文件
+        </span>
+
+        {error && (
+          <p className="text-xs text-white font-mono bg-black px-3 py-1 border border-black">
+            {error}
+          </p>
+        )}
       </label>
     </div>
   );

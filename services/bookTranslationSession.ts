@@ -1311,6 +1311,65 @@ export class BookTranslationSession {
     return nextReference;
   }
 
+  async setChapterDisposition(
+    index: number,
+    disposition: 'translate' | 'reference' | 'skip'
+  ): Promise<boolean> {
+    const target = this.chapters[index];
+    if (!target || isFootnoteSourceChapter(target) || isNavDocumentChapter(target)) return false;
+
+    const nextSkippable = disposition === 'skip';
+    const nextReference = disposition === 'reference';
+    const updatedChapters = [...this.chapters];
+    updatedChapters[index] = {
+      ...target,
+      isSkippable: nextSkippable,
+      isReference: nextReference,
+      ...(nextReference
+        ? {
+            translatedMarkdown: undefined,
+            proofreadMarkdown: undefined,
+            translatedChunks: undefined,
+            proofreadChunks: undefined,
+            fallbackChunks: undefined,
+            fallbackProofreadChunks: undefined,
+            translatedFootnotes: undefined
+          }
+        : {}),
+      classification: {
+        category:
+          target.classification?.category ||
+          (nextSkippable ? 'front_matter' : nextReference ? 'back_matter' : 'content'),
+        disposition: nextSkippable ? 'skip' : nextReference ? 'keep_original' : 'translate',
+        confidence: target.classification?.confidence ?? 1,
+        reason: target.classification?.reason || '用户手动设置',
+        stage: 'user_override',
+        isSystemProtected: target.classification?.isSystemProtected
+      }
+    };
+    this.chapters = updatedChapters;
+    this.emit({ type: 'chapters', chapters: [...updatedChapters] });
+    this.setProgress(this.computeProgress(updatedChapters, this.config.smartSkip));
+
+    await this.store.updateChapter(updatedChapters[index]);
+    const label =
+      disposition === 'skip'
+        ? 'Skipped (Excluded from EPUB)'
+        : disposition === 'reference'
+          ? 'Reference (Keep original, no translation)'
+          : 'To Translate';
+    this.emitLog(`Chapter "${updatedChapters[index].title}" marked as ${label}.`, 'info');
+
+    if (this.status === AppStatus.COMPLETED) {
+      this.emit({
+        type: 'downloadInvalidated',
+        reason: nextSkippable ? 'chapter_skip' : 'chapter_reference'
+      });
+      this.emitLog('章节处理策略已更新，点击「导出电子书」可导出最新版本。', 'info');
+    }
+    return true;
+  }
+
   async translateChapter(
     index: number,
     options?: TranslateChapterOptions

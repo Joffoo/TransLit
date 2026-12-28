@@ -70,8 +70,7 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
     try {
       const res = await fetch(url);
       if (res.ok) return;
-    } catch {
-    }
+    } catch {}
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`Server did not respond at ${url} within ${timeoutMs}ms`);
@@ -86,7 +85,7 @@ function createMockLlmHandler() {
   const translationReplies = [
     '<translation>[B1] 第一章\n\n[B2] 第一段译文，提及斑马、亚历克斯和一九八四。</translation><glossary>Zebra=斑马\n1984=一九八四\nheroin=海洛因\nAlex=亚历克斯(女)</glossary>',
     '<translation>[B1] 第二段译文，提及阿尔法和邦德。</translation><glossary>Alpha=阿尔法\n007=邦德</glossary>',
-    '<translation>[B1] 第二章\n\n[B2] 终章译文，提及贝塔。</translation><glossary>Beta=贝塔</glossary>',
+    '<translation>[B1] 第二章\n\n[B2] 终章译文，提及贝塔。</translation><glossary>Beta=贝塔</glossary>'
   ];
 
   const handlePayload = (payload: any): string => {
@@ -109,7 +108,7 @@ function createMockLlmHandler() {
         '* alex=亚历克斯',
         '- Alpha -> 阿尔法',
         '• Beta：贝塔',
-        '- Zebra=斑马',
+        '- Zebra=斑马'
       ];
       if (userMsg.includes('BulkNewTerm')) {
         lines.splice(1, 0, '- BulkNewTerm=纯文本新增');
@@ -121,7 +120,10 @@ function createMockLlmHandler() {
     }
     translationSystemPrompts.push(sysMsg);
     translationUserPrompts.push(userMsg);
-    return translationReplies[translationCallIndex++] || translationReplies[translationReplies.length - 1];
+    return (
+      translationReplies[translationCallIndex++] ||
+      translationReplies[translationReplies.length - 1]
+    );
   };
 
   return {
@@ -129,7 +131,7 @@ function createMockLlmHandler() {
     translationSystemPrompts,
     translationUserPrompts,
     optimizerSystemPrompts,
-    handlePayload,
+    handlePayload
   };
 }
 
@@ -142,7 +144,7 @@ async function readGlossaryTableRows(page: any): Promise<Array<{ key: string; va
       if (inputs.length >= 2) {
         out.push({
           key: (inputs[0] as HTMLInputElement).value,
-          value: (inputs[1] as HTMLInputElement).value,
+          value: (inputs[1] as HTMLInputElement).value
         });
       }
     }
@@ -170,7 +172,7 @@ async function main() {
     browser = await chromium.launch({
       executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
       headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      args: ['--no-sandbox', '--disable-setuid-sandbox']
     });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
@@ -186,14 +188,14 @@ async function main() {
         status: 200,
         headers: {
           'content-type': 'application/json',
-          'x-translit-proxy': '1',
+          'x-translit-proxy': '1'
         },
         body: JSON.stringify({
           id: 'mock-chatcmpl',
           object: 'chat.completion',
           choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
-          usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-        }),
+          usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }
+        })
       });
     });
 
@@ -216,9 +218,9 @@ async function main() {
               baseUrl: apiBaseUrl,
               apiKey: 'sk-mock-key',
               modelName: 'mock-model',
-              updatedAt: Date.now(),
-            },
-          ],
+              updatedAt: Date.now()
+            }
+          ]
         })
       );
     }, mockLlm.baseUrl);
@@ -226,12 +228,10 @@ async function main() {
     await page.reload({ waitUntil: 'networkidle' });
     await page.waitForTimeout(300);
 
-    const twoStepLabel = page.locator('label[title*="两步"]').first();
-    if ((await twoStepLabel.count()) > 0) {
-      await twoStepLabel.click();
-    } else {
-      await page.locator('label:has-text("两步翻译")').click();
-    }
+    await page.click('button:has-text("调整设置")');
+    await page.locator('[role="dialog"]').waitFor({ timeout: 3000 });
+    await page.locator('label[title="标准直译"]').click();
+    await page.click('button:has-text("完成")');
 
     const fileInput = page.locator('input[type="file"][accept*=".epub"]').first();
     await fileInput.setInputFiles(tmpEpub);
@@ -275,15 +275,15 @@ async function main() {
     await page.locator('table tbody tr:has-text("局部术语 (2)")').waitFor({ timeout: 5000 });
     console.log('  [PASS] Glossary UI table renders core-first append-only order with tier divider');
 
-    await page.getByRole('button', { name: '切换纯文本' }).click();
+    await page.getByRole('button', { name: '纯文本编辑' }).click();
     const bulkTextBeforeClean = await page.locator('textarea').last().inputValue();
     assert.equal(
       bulkTextBeforeClean,
       'Zebra=斑马\n1984=一九八四\nheroin=海洛因\nAlex=亚历克斯(女)\nBeta=贝塔\nAlpha=阿尔法\n007=邦德'
     );
-    await page.getByRole('button', { name: '切换表格' }).click();
+    await page.getByRole('button', { name: '表格视图' }).click();
 
-    await page.getByRole('button', { name: /智能去重净化/ }).click();
+    await page.getByRole('button', { name: /精简词条/ }).click();
     await page.getByRole('button', { name: /全书术语库 \(6\)/ }).waitFor({ timeout: 10000 });
     await page.waitForTimeout(200);
 
@@ -295,9 +295,9 @@ async function main() {
       { key: 'Alex', value: '亚历克斯(女)' },
       { key: 'Beta', value: '贝塔' },
       { key: 'Alpha', value: '阿尔法' },
-      { key: '007', value: '邦德' },
+      { key: '007', value: '邦德' }
     ]);
-    console.log('  [PASS] Smart Deduplication ("智能去重净化") preserved core-first order & gender tags');
+    console.log('  [PASS] Smart Deduplication ("精简词条") preserved core-first order & gender tags');
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.getByRole('button', { name: /全书术语库 \(6\)/ }).waitFor({ timeout: 10000 });
@@ -376,12 +376,12 @@ async function main() {
     );
     console.log('  [PASS] Legacy v3 IndexedDB plain-string glossary auto-migrated to chronological order');
 
-    await page.getByRole('button', { name: '切换纯文本' }).click();
+    await page.getByRole('button', { name: '纯文本编辑' }).click();
     const bulkArea = page.locator('textarea').last();
     const currentBulk = await bulkArea.inputValue();
     await bulkArea.fill(`${currentBulk}\nＡＬＰＨＡ=全角重复\nBulkNewTerm=纯文本新增`);
 
-    await page.getByRole('button', { name: '切换表格' }).click();
+    await page.getByRole('button', { name: '表格视图' }).click();
     await page.waitForTimeout(150);
     const rowsAfterBulkToggle = await readGlossaryTableRows(page);
     assert.deepEqual(
@@ -389,7 +389,7 @@ async function main() {
       ['Zebra', '1984', 'Alex', 'Alpha', '007', 'Beta', 'ＡＬＰＨＡ', 'BulkNewTerm']
     );
 
-    await page.getByRole('button', { name: /智能去重净化/ }).click();
+    await page.getByRole('button', { name: /精简词条/ }).click();
     await page.getByRole('button', { name: /全书术语库 \(7\)/ }).waitFor({ timeout: 10000 });
     await page.waitForTimeout(200);
     const rowsAfterUnsavedCleanup = await readGlossaryTableRows(page);
@@ -416,11 +416,11 @@ async function main() {
     );
     console.log('  [PASS] Direct rename + immediate Save click persisted in-place chronological order');
 
-    await page.getByRole('button', { name: '切换纯文本' }).click();
+    await page.getByRole('button', { name: '纯文本编辑' }).click();
     const bulkAreaSync = page.locator('textarea').last();
     const bulkForSync = await bulkAreaSync.inputValue();
     await bulkAreaSync.fill(bulkForSync.replace('Zebra=斑马', 'Zebra=黑斑马'));
-    await page.getByRole('button', { name: '联动已译章节' }).click();
+    await page.getByRole('button', { name: '应用到已译文' }).click();
     await page.waitForTimeout(300);
 
     const ch1TranslatedAfterSync = await page.evaluate(async () => {
@@ -445,7 +445,7 @@ async function main() {
       ch1TranslatedAfterSync.includes('黑斑马'),
       `Expected Chapter 1 translation to sync "黑斑马", got: ${ch1TranslatedAfterSync}`
     );
-    console.log('  [PASS] Manual Sync ("联动已译章节") from Bulk Edit mode persisted & updated translated chapters');
+    console.log('  [PASS] Manual Sync ("应用到已译文") from Bulk Edit mode persisted & updated translated chapters');
 
     assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
     console.log('\n[PASS] ALL_GLOSSARY_ORDER_UI_E2E_TESTS_SUCCESSFUL\n');
@@ -455,8 +455,7 @@ async function main() {
       if (process.platform === 'win32') {
         try {
           execSync(`taskkill /pid ${viteProc.pid} /T /F`, { stdio: 'ignore' });
-        } catch {
-        }
+        } catch {}
       } else {
         viteProc.kill('SIGTERM');
       }

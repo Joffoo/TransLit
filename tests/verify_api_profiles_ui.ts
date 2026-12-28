@@ -8,7 +8,7 @@ async function main() {
   const browser = await chromium.launch({
     executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    args: ['--no-sandbox', '--disable-setuid-sandbox']
   });
 
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -30,7 +30,7 @@ async function main() {
       JSON.stringify({
         baseUrl: 'https://api.legacy.example/v1',
         apiKey: 'sk-legacy-browser-key',
-        modelName: 'legacy-model-v1',
+        modelName: 'legacy-model-v1'
       })
     );
   });
@@ -38,27 +38,41 @@ async function main() {
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(400);
 
-  const headerText = await page.locator('button:has-text("API 接口配置")').textContent();
+  const apiButton = page.locator('button[aria-label="打开 API 与模型设置"]');
+  const headerText = await apiButton.textContent();
   assert.ok(headerText?.includes('默认配置'), `Expected 默认配置 in header, got: ${headerText}`);
-  assert.ok(headerText?.includes('legacy-model-v1'), `Expected legacy-model-v1 in header, got: ${headerText}`);
+  assert.ok(
+    headerText?.includes('legacy-model-v1'),
+    `Expected legacy-model-v1 in header, got: ${headerText}`
+  );
 
-  await page.click('button:has-text("API 接口配置")');
-  await page.waitForTimeout(200);
+  await apiButton.click();
+  await page.locator('[role="dialog"]').waitFor({ timeout: 3000 });
 
   assert.equal(await page.inputValue('input[placeholder*="NVIDIA DeepSeek"]'), '默认配置');
-  assert.equal(await page.inputValue('input[placeholder*="integrate.api.nvidia.com"]'), 'https://api.legacy.example/v1');
+  assert.equal(
+    await page.inputValue('input[placeholder*="integrate.api.nvidia.com"]'),
+    'https://api.legacy.example/v1'
+  );
   assert.equal(await page.inputValue('input[placeholder*="minimaxai"]'), 'legacy-model-v1');
-  assert.equal(await page.inputValue('input[placeholder="请输入接口密钥"]'), 'sk-legacy-browser-key');
+  assert.equal(
+    await page.inputValue('input[placeholder="请输入接口密钥"]'),
+    'sk-legacy-browser-key'
+  );
 
   await page.click('button:has-text("新建")');
   await page.fill('input[placeholder*="NVIDIA DeepSeek"]', 'OpenAI 主力');
   await page.fill('input[placeholder*="integrate.api.nvidia.com"]', 'https://api.openai.com/v1');
   await page.fill('input[placeholder*="minimaxai"]', 'gpt-4.1-mini');
+  await page.click('summary:has-text("思考强度")');
   await page.locator('select[aria-label="选择思考强度"]').selectOption('low');
   await page.fill('input[placeholder="请输入接口密钥"]', 'sk-openai-test-999');
 
   await page.click('button:has-text("复制")');
-  assert.equal(await page.inputValue('input[placeholder*="NVIDIA DeepSeek"]'), 'OpenAI 主力 (副本)');
+  assert.equal(
+    await page.inputValue('input[placeholder*="NVIDIA DeepSeek"]'),
+    'OpenAI 主力 (副本)'
+  );
   await page.fill('input[placeholder*="NVIDIA DeepSeek"]', 'OpenAI 备用模型');
   await page.fill('input[placeholder*="minimaxai"]', 'gpt-4o');
 
@@ -71,24 +85,60 @@ async function main() {
   await profileSelect.selectOption(firstOptionValue);
   assert.equal(await page.inputValue('input[placeholder*="NVIDIA DeepSeek"]'), '默认配置');
   assert.equal(await page.inputValue('input[placeholder*="minimaxai"]'), 'legacy-model-v1');
-  assert.equal(await page.inputValue('input[placeholder="请输入接口密钥"]'), 'sk-legacy-browser-key');
+  assert.equal(
+    await page.inputValue('input[placeholder="请输入接口密钥"]'),
+    'sk-legacy-browser-key'
+  );
 
   const secondOptionValue = await profileSelect.locator('option').nth(1).getAttribute('value');
   assert.ok(secondOptionValue);
   await profileSelect.selectOption(secondOptionValue);
   await page.waitForTimeout(200);
 
+  await page.locator('select[aria-label="选择辅助决策模型"]').selectOption('gemini-decision-2');
+  await page.fill('input[placeholder="请输入 Google Decision API Key"]', 'AIza-decision-test-key');
+  await page.click('button:has-text("完成")');
+
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(400);
 
-  const reloadedHeader = await page.locator('button:has-text("API 接口配置")').textContent();
-  assert.ok(reloadedHeader?.includes('OpenAI 主力'), `Expected OpenAI 主力 after reload, got: ${reloadedHeader}`);
-  assert.ok(reloadedHeader?.includes('gpt-4.1-mini'), `Expected gpt-4.1-mini after reload, got: ${reloadedHeader}`);
-  assert.ok(reloadedHeader?.includes('思考:low'), `Expected 思考:low in header after reload, got: ${reloadedHeader}`);
+  const reloadedHeader = await apiButton.textContent();
+  assert.ok(
+    reloadedHeader?.includes('OpenAI 主力'),
+    `Expected OpenAI 主力 after reload, got: ${reloadedHeader}`
+  );
+  assert.ok(
+    reloadedHeader?.includes('gpt-4.1-mini'),
+    `Expected gpt-4.1-mini after reload, got: ${reloadedHeader}`
+  );
+  assert.ok(
+    reloadedHeader?.includes('思考:low'),
+    `Expected 思考:low in header after reload, got: ${reloadedHeader}`
+  );
 
-  await page.click('button:has-text("API 接口配置")');
+  await apiButton.click();
+  await page.locator('[role="dialog"]').waitFor({ timeout: 3000 });
   assert.equal(await page.inputValue('input[placeholder="请输入接口密钥"]'), 'sk-openai-test-999');
+  await page.click('summary:has-text("思考强度")');
   assert.equal(await page.locator('select[aria-label="选择思考强度"]').inputValue(), 'low');
+  assert.equal(
+    await page.locator('select[aria-label="选择辅助决策模型"]').inputValue(),
+    'gemini-decision-2'
+  );
+  assert.equal(
+    await page.inputValue('input[placeholder="请输入 Google Decision API Key"]'),
+    'AIza-decision-test-key'
+  );
+
+  await page.click('button:has-text("翻译偏好")');
+  await page.click('button:has-text("英语")');
+  await page.click('button:has-text("自定义语言...")');
+  const langTriggerText = await page.locator('[role="dialog"] button:has-text("自定义语言")').textContent();
+  assert.ok(
+    langTriggerText?.includes('自定义语言'),
+    `Custom language button should display 自定义语言, got: ${langTriggerText}`
+  );
+  await page.click('button:has-text("API 与模型")');
 
   const keyInput = page.locator('input[placeholder="请输入接口密钥"]');
   assert.equal(await keyInput.getAttribute('type'), 'password');
@@ -104,7 +154,9 @@ async function main() {
 
   await page.click('button:has-text("删除")');
   await page.click('button:has-text("确认删除")');
-  const remainingCount = await page.locator('select[aria-label="选择已保存的 API 配置"] option').count();
+  const remainingCount = await page
+    .locator('select[aria-label="选择已保存的 API 配置"] option')
+    .count();
   assert.equal(remainingCount, 2, 'Should have 2 profiles left after deletion');
 
   for (let i = 0; i < 2; i++) {
@@ -112,11 +164,15 @@ async function main() {
     await page.click('button:has-text("确认删除")');
   }
   assert.equal(await page.locator('select[aria-label="选择已保存的 API 配置"]').count(), 0);
+  await page.click('button:has-text("完成")');
 
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(300);
-  const emptyHeader = await page.locator('button:has-text("API 接口配置")').textContent();
-  assert.ok(emptyHeader?.includes('未配置'), `Expected 未配置 after deleting all profiles, got: ${emptyHeader}`);
+  const emptyHeader = await apiButton.textContent();
+  assert.ok(
+    emptyHeader?.includes('未配置'),
+    `Expected 未配置 after deleting all profiles, got: ${emptyHeader}`
+  );
 
   assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
   await browser.close();

@@ -21,7 +21,7 @@ async function buildTestEpub(outPath: string): Promise<void> {
   zip.file(
     'OEBPS/content.opf',
     `<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+<package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:title>UI Skip &amp; Reference Test</dc:title>
     <dc:language>en</dc:language>
@@ -87,8 +87,7 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
     try {
       const res = await fetch(url);
       if (res.ok) return;
-    } catch {
-    }
+    } catch {}
     await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`Server did not respond at ${url} within ${timeoutMs}ms`);
@@ -100,10 +99,11 @@ async function main() {
 
   const port = 4179;
   const serverUrl = `http://127.0.0.1:${port}/`;
+  const viteBin = path.resolve('node_modules/vite/bin/vite.js');
   const viteProc = spawn(
-    process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    ['vite', 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'],
-    { stdio: 'ignore', shell: process.platform === 'win32' }
+    process.execPath,
+    [viteBin, 'preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'],
+    { stdio: 'ignore' }
   );
 
   let browser;
@@ -129,7 +129,7 @@ async function main() {
     await chaptersTab.waitFor({ timeout: 10000 });
     await chaptersTab.click();
 
-    const chapterCards = page.locator('div.group.border.rounded-none.p-4');
+    const chapterCards = page.locator('[data-testid="chapter-row"]');
     await chapterCards.first().waitFor({ timeout: 5000 });
     assert.equal(await chapterCards.count(), 5, 'Should render 5 chapter cards');
 
@@ -143,25 +143,37 @@ async function main() {
     assert.ok(card1Text.includes('保持原文'), `Media card should show 保持原文, got: ${card1Text}`);
     assert.ok(card2Text.includes('未翻译'), `Ch1 card should show 未翻译, got: ${card2Text}`);
     assert.ok(card3Text.includes('未翻译'), `Ch2 card should show 未翻译, got: ${card3Text}`);
-    assert.ok(card4Text.includes('系统注释源文件') && card4Text.includes('已锁定'), `Notes card should be locked footnote source, got: ${card4Text}`);
+    assert.ok(
+      card4Text.includes('系统注释源文件') && card4Text.includes('已锁定'),
+      `Notes card should be locked footnote source, got: ${card4Text}`
+    );
+    assert.equal(await chapterCards.nth(4).locator('select').isDisabled(), true);
 
-    await chapterCards.nth(3).locator('button[title="保持原文（不翻译）"]').click({ force: true });
+    await chapterCards.nth(3).locator('select').selectOption('reference');
     await page.waitForTimeout(200);
     const card3AfterRef = await chapterCards.nth(3).innerText();
     assert.ok(card3AfterRef.includes('保持原文'), `Ch2 should now show 保持原文, got: ${card3AfterRef}`);
-    assert.equal(await chapterCards.nth(3).locator('button[title="恢复翻译"]').count(), 1, 'Ch2 button title should flip to 恢复翻译');
+    assert.equal(await chapterCards.nth(3).locator('select').inputValue(), 'reference');
 
-    await chapterCards.nth(2).locator('button[title="跳过此章节"]').click({ force: true });
+    await chapterCards.nth(2).locator('select').selectOption('skip');
     await page.waitForTimeout(200);
     const card2AfterSkip = await chapterCards.nth(2).innerText();
     assert.ok(card2AfterSkip.includes('已跳过'), `Ch1 should now show 已跳过, got: ${card2AfterSkip}`);
+    assert.equal(await chapterCards.nth(2).locator('select').inputValue(), 'skip');
 
-    const footerCounter = page.locator('span', { hasText: /\/5 章 · 术语/ });
+    const footerCounter = page.locator('footer span', { hasText: /\/5 章 · 术语/ });
     const footerText1 = await footerCounter.innerText();
-    assert.ok(footerText1.includes('5/5 章'), `Footer should show 5/5 章 when all 5 are skipped/reference/fnSource, got: ${footerText1}`);
+    assert.ok(
+      footerText1.includes('5/5 章'),
+      `Footer should show 5/5 章 when all 5 are skipped/reference/fnSource, got: ${footerText1}`
+    );
 
+    await page.click('button[aria-label="设置"]');
+    await page.locator('[role="dialog"]').waitFor({ timeout: 3000 });
+    await page.click('button:has-text("翻译偏好")');
     const smartSkipLabel = page.locator('label[title="自动识别并跳过扉页、版权页、目录等"]');
     await smartSkipLabel.click();
+    await page.click('button:has-text("完成")');
     await page.waitForTimeout(300);
 
     const card0AfterOff = await chapterCards.nth(0).innerText();
@@ -169,13 +181,28 @@ async function main() {
     const card2AfterOff = await chapterCards.nth(2).innerText();
     const card3AfterOff = await chapterCards.nth(3).innerText();
 
-    assert.ok(card0AfterOff.includes('未翻译'), `Local-rule copyright should revert to 未翻译 when smartSkip=false, got: ${card0AfterOff}`);
-    assert.ok(card1AfterOff.includes('未翻译'), `Local-rule media should revert to 未翻译 when smartSkip=false, got: ${card1AfterOff}`);
-    assert.ok(card2AfterOff.includes('已跳过'), `User-override Ch1 must stay 已跳过 when smartSkip=false, got: ${card2AfterOff}`);
-    assert.ok(card3AfterOff.includes('保持原文'), `User-override Ch2 must stay 保持原文 when smartSkip=false, got: ${card3AfterOff}`);
+    assert.ok(
+      card0AfterOff.includes('未翻译'),
+      `Local-rule copyright should revert to 未翻译 when smartSkip=false, got: ${card0AfterOff}`
+    );
+    assert.ok(
+      card1AfterOff.includes('未翻译'),
+      `Local-rule media should revert to 未翻译 when smartSkip=false, got: ${card1AfterOff}`
+    );
+    assert.ok(
+      card2AfterOff.includes('已跳过'),
+      `User-override Ch1 must stay 已跳过 when smartSkip=false, got: ${card2AfterOff}`
+    );
+    assert.ok(
+      card3AfterOff.includes('保持原文'),
+      `User-override Ch2 must stay 保持原文 when smartSkip=false, got: ${card3AfterOff}`
+    );
 
     const footerText2 = await footerCounter.innerText();
-    assert.ok(footerText2.includes('3/5 章'), `Footer should show 3/5 章 when smartSkip=false, got: ${footerText2}`);
+    assert.ok(
+      footerText2.includes('3/5 章'),
+      `Footer should show 3/5 章 when smartSkip=false, got: ${footerText2}`
+    );
 
     assert.equal(pageErrors.length, 0, `Unexpected page errors: ${pageErrors.join('; ')}`);
     console.log('[PASS] ALL_SKIP_AND_REFERENCE_UI_E2E_VERIFICATIONS_SUCCESSFUL');
@@ -185,8 +212,7 @@ async function main() {
       if (process.platform === 'win32') {
         try {
           execSync(`taskkill /pid ${viteProc.pid} /T /F`, { stdio: 'ignore' });
-        } catch {
-        }
+        } catch {}
       } else {
         viteProc.kill('SIGTERM');
       }
