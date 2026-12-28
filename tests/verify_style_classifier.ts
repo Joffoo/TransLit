@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {
   buildBookStyleCensus,
+  buildStyleClassificationPrompt,
   parseStyleClassificationResponse,
   deriveLocalStyleRoles,
   StyleClassifier
 } from '../services/styleClassifier';
 import { buildAdaptiveChineseTypographyCss } from '../services/epubService';
+import { hasLeadingHangingMarkerText } from '../services/epubTypography';
 import { DomMutationEngine, parseEpubCssProfiles } from '../services/domMutationEngine';
 import { BookStyleRoleMap } from '../types';
 import { parseHtmlDocument } from '../utils/domAdapter';
@@ -298,6 +300,155 @@ function runTests() {
   const localRes = sc.classifyLocal([chHtml], [fullCss]);
   assert.equal(localRes.roles.centertb?.role, 'callout');
 
+  // --- Hanging indent leading-marker guard tests ---
+  for (const valid of [
+    '• Bullet item',
+    '· 中文圆点条目',
+    '- Dash bullet item',
+    '1. First numbered item',
+    '1、第一条内容',
+    '(2) Second item',
+    '（3）第三条',
+    '[12] Numbered reference',
+    '① 带圈数字条目',
+    '一、中文序号条目',
+    'a) Lowercase letter item',
+    'IV. Roman numeral item',
+    'Q: Why does this happen?',
+    '问：为什么要这样设计？',
+    '【注】补充说明内容'
+  ]) {
+    assert.equal(hasLeadingHangingMarkerText(valid), true, `Expected leading marker to be detected in: ${valid}`);
+  }
+  for (const invalid of [
+    'Plain sentence without any leading marker.',
+    '这是一句开头没有任何标志的普通说明句子。',
+    'Smith, J. (2020). Unnumbered bibliography entry.',
+    '1998年夏天发生了一件重要的事。',
+    '100万元对这家公司来说并不算多。',
+    '3.14是圆周率的近似值。',
+    '2.5 billion people live in this region.',
+    '0.5毫米的误差可以忽略。',
+    '第一章讲述了人工智能的起源。',
+    'A man walked into the room.',
+    'U.S. policy shifted quickly.',
+    '—— 鲁迅',
+    '— Author Name',
+    '张三：你好呀。'
+  ]) {
+    assert.equal(hasLeadingHangingMarkerText(invalid), false, `Expected NO leading marker in: ${invalid}`);
+  }
+
+  const hangCss = `
+    .hang_marked { text-indent: -1.5em; padding-left: 1.5em; }
+    .hang_unmarked { text-indent: -1.5em; padding-left: 1.5em; }
+    .ind { text-indent: 1.5em; margin-left: 1.5em; }
+    .hang_mixed { text-indent: -1.5em; margin-left: 1.5em; }
+  `;
+  const hangHtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+  <p class="hang_marked">1. First numbered point.</p>
+  <p class="hang_marked">2. Second numbered point.</p>
+  <p class="hang_unmarked">This sentence has negative text-indent but no leading marker at all.</p>
+  <p class="hang_unmarked">Another plain unmarked sentence using the same class.</p>
+  <p class="ind">An ordinary indented paragraph using .ind class.</p>
+  <p class="hang_mixed">• Bullet item that should keep hanging.</p>
+  <p class="hang_mixed">Continuation explanation sentence with no leading marker.</p>
+  <p class="hang_mixed">Note: Read carefully before proceeding.</p>
+</body>
+</html>`;
+
+  const hangCandidates = buildBookStyleCensus([hangHtml], [hangCss], 60);
+  const hangCandMap = new Map(hangCandidates.map((c) => [c.cls, c]));
+  assert.equal(hangCandMap.get('hang_marked')?.leadingMarkerRatio, 1);
+  assert.equal(hangCandMap.get('hang_unmarked')?.leadingMarkerRatio, 0);
+  assert.ok((hangCandMap.get('hang_mixed')?.leadingMarkerRatio ?? 0) > 0.5);
+
+  const hangPrompt = buildStyleClassificationPrompt(hangCandidates);
+  assert.ok(
+    hangPrompt.systemPrompt.includes('NO leading marker'),
+    'AI style classification prompt must explicitly forbid hanging when sentences have no leading marker'
+  );
+  assert.ok(
+    hangPrompt.userPrompt.includes('"mark":0'),
+    'Prompt payload should expose mark:0 ratio for unmarked negative-indent classes'
+  );
+
+  const hangLocalRoles = deriveLocalStyleRoles(hangCandidates);
+  assert.equal(hangLocalRoles.hang_marked?.role, 'hanging', 'Marked negative-indent class should classify locally as hanging');
+  assert.notEqual(hangLocalRoles.hang_unmarked?.role, 'hanging', 'Unmarked negative-indent class must NOT classify locally as hanging');
+  assert.notEqual(hangLocalRoles.ind?.role, 'hanging', 'Unmarked .ind class must NOT classify locally as hanging');
+
+  const hallucinatedAiHang = parseStyleClassificationResponse(
+    JSON.stringify({
+      hang_marked: { role: 'hanging' },
+      hang_unmarked: { role: 'hanging' },
+      hang_mixed: { role: 'hanging' }
+    }),
+    hangCandidates
+  );
+  assert.equal(hallucinatedAiHang.hang_marked?.role, 'hanging');
+  assert.equal(hallucinatedAiHang.hang_unmarked, undefined, 'AI hanging classification on zero-marker class must be rejected');
+  assert.equal(hallucinatedAiHang.hang_mixed?.role, 'hanging');
+
+  const hangCssProfiles = parseEpubCssProfiles([hangCss]);
+  const hangTranslatedMono = [
+    '1. 第一点内容。',
+    '2. 第二点内容。',
+    '这句话原书虽然带负缩进，但句首没有任何标志。',
+    '另一句同样没有前导标志的普通句子。',
+    '使用 .ind 类名的普通缩进正文。',
+    '• 带有项目符号的条目应保留悬挂缩进。',
+    '紧随其后但开头没有任何标志的续段说明句。',
+    '请在继续操作之前仔细阅读。'
+  ].join('\n\n');
+
+  const hangMutatedMono = engine.mutateDomInPlace(hangHtml, hangTranslatedMono, {
+    cssProfiles: hangCssProfiles,
+    bookStyleRoles: hallucinatedAiHang
+  });
+  const hangMonoDoc = parseHtmlDocument(hangMutatedMono);
+  const monoMarked = hangMonoDoc.querySelectorAll('p.hang_marked');
+  assert.equal(monoMarked[0]?.getAttribute('data-translit-role'), 'hanging');
+  assert.equal(monoMarked[1]?.getAttribute('data-translit-role'), 'hanging');
+  for (const el of Array.from(hangMonoDoc.querySelectorAll('p.hang_unmarked'))) {
+    assert.equal(el.getAttribute('data-translit-role'), 'body', 'Unmarked negative-indent paragraph must downgrade to body');
+  }
+  assert.equal(
+    hangMonoDoc.querySelector('p.ind')?.getAttribute('data-translit-role'),
+    'body',
+    'Unmarked .ind paragraph must be body, never hanging'
+  );
+  const monoMixed = hangMonoDoc.querySelectorAll('p.hang_mixed');
+  assert.equal(monoMixed[0]?.getAttribute('data-translit-role'), 'hanging', 'Marked bullet in mixed class keeps hanging');
+  assert.equal(monoMixed[1]?.getAttribute('data-translit-role'), 'body', 'Unmarked continuation in mixed class downgrades to body');
+  assert.equal(
+    monoMixed[2]?.getAttribute('data-translit-role'),
+    'body',
+    'Paragraph whose translation dropped leading "Note:" marker must downgrade to body after writeback'
+  );
+
+  const hangMutatedBilingual = engine.mutateDomInPlace(hangHtml, hangTranslatedMono, {
+    cssProfiles: hangCssProfiles,
+    bookStyleRoles: hallucinatedAiHang,
+    bilingualMode: 'source_first'
+  });
+  const hangBiDoc = parseHtmlDocument(hangMutatedBilingual);
+  const biPairs = Array.from(hangBiDoc.querySelectorAll('.bilingual-pair'));
+  const notePair = biPairs[biPairs.length - 1];
+  assert.equal(
+    notePair?.querySelector('.bilingual-target')?.getAttribute('data-translit-role'),
+    'body',
+    'Bilingual target that lost leading marker must downgrade to body'
+  );
+  assert.equal(
+    notePair?.querySelector('.bilingual-source')?.getAttribute('data-translit-role'),
+    'body',
+    'Bilingual source paired with downgraded target must also downgrade to body for alignment'
+  );
+
+  console.log('  [OK] Hanging leading-marker guard (census, AI prompt/parse, local, mono & bilingual DOM) passed');
   console.log('  [OK] Pure Heti CSS & DOM Mutation with BookStyleRoleMap passed');
   console.log('ALL STYLE CLASSIFIER TESTS PASSED!');
 }

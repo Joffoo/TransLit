@@ -31,6 +31,7 @@ import {
   ElementVisualStyle,
   EXCLUDED_PSEUDO_HEADING_CLASSES,
   INLINE_CSS_SELECTOR_TAGS,
+  hasLeadingHangingMarkerText,
   isNoterefAnchor,
   isEmptyPagebreakAnchor,
   parseCssDeclarations,
@@ -1858,15 +1859,25 @@ export class DomMutationEngine {
           continue;
         }
 
-        const mappedRole = mappedStyle.role === 'quote' ? 'quote-line' : mappedStyle.role;
-        if (tag === 'LI' && mappedRole === 'hanging') {
-          continue;
+        let mappedRole = mappedStyle.role === 'quote' ? 'quote-line' : mappedStyle.role;
+        let downgradedNonBodyHanging = false;
+        if (mappedRole === 'hanging') {
+          if (tag === 'LI') {
+            continue;
+          }
+          if (!hasLeadingHangingMarkerText(el.textContent || '')) {
+            mappedRole = 'body';
+            downgradedNonBodyHanging =
+              tag !== 'P' || Boolean(el.closest('blockquote, li, table, figcaption'));
+          }
         }
         if (
           mappedRole !== 'body' ||
           (tag === 'P' && !el.closest('blockquote, li, table, figcaption'))
         ) {
           setRole(el, mappedRole);
+        } else if (downgradedNonBodyHanging) {
+          el.setAttribute('data-translit-indent', 'none');
         }
         if (mappedStyle.align) {
           el.setAttribute('data-translit-align', mappedStyle.align);
@@ -1903,10 +1914,19 @@ export class DomMutationEngine {
       if (
         tag !== 'LI' &&
         ((style.textIndentEm !== undefined && style.textIndentEm < 0) ||
-          /(?:^|[\s_-])(?:bib|ref|reference|ind|inda|toc|hang)\d*(?:$|[\s_-])/i.test(cls))
+          /(?:^|[\s_-])(?:bib|ref|reference|toc|hang)\d*(?:$|[\s_-])/i.test(cls))
       ) {
-        setRole(el, 'hanging');
-        continue;
+        if (hasLeadingHangingMarkerText(el.textContent || '')) {
+          setRole(el, 'hanging');
+          continue;
+        }
+        if (
+          style.textIndentEm !== undefined &&
+          style.textIndentEm < 0 &&
+          (tag !== 'P' || Boolean(el.closest('blockquote, li, table, figcaption')))
+        ) {
+          el.setAttribute('data-translit-indent', 'none');
+        }
       }
 
       if (
@@ -2442,6 +2462,52 @@ export class DomMutationEngine {
       return { orderedIds, idToDisplayNumber, markers, renderSlots };
     };
 
+    const downgradeHangingNode = (node: Element) => {
+      const nodeTag = (node.tagName || '').toUpperCase();
+      if (nodeTag === 'P' && !node.closest('blockquote, li, table, figcaption')) {
+        node.setAttribute('data-translit-role', 'body');
+      } else {
+        node.removeAttribute('data-translit-role');
+        node.setAttribute('data-translit-indent', 'none');
+      }
+    };
+
+    const reconcileHangingRolesAfterWriteback = (body: Element) => {
+      for (const pair of Array.from(body.querySelectorAll('.bilingual-pair'))) {
+        const targetEl = pair.querySelector('.bilingual-target');
+        const sourceEl = pair.querySelector('.bilingual-source');
+        if (
+          targetEl &&
+          targetEl.getAttribute('data-translit-role') === 'hanging' &&
+          !hasLeadingHangingMarkerText(targetEl.textContent || '')
+        ) {
+          downgradeHangingNode(targetEl);
+          if (sourceEl && sourceEl.getAttribute('data-translit-role') === 'hanging') {
+            downgradeHangingNode(sourceEl);
+          }
+        }
+      }
+
+      for (const el of Array.from(body.querySelectorAll('[data-translit-role="hanging"]'))) {
+        if (el.getAttribute('data-translit-merged') === 'true') continue;
+        if (hasLeadingHangingMarkerText(el.textContent || '')) continue;
+        downgradeHangingNode(el);
+        if (el.classList.contains('bilingual-target')) {
+          const prev = el.previousElementSibling;
+          const next = el.nextElementSibling;
+          const siblingSource =
+            prev?.classList.contains('bilingual-source')
+              ? prev
+              : next?.classList.contains('bilingual-source')
+                ? next
+                : null;
+          if (siblingSource && siblingSource.getAttribute('data-translit-role') === 'hanging') {
+            downgradeHangingNode(siblingSource);
+          }
+        }
+      }
+    };
+
     const applyQuotePosAndInlineRoles = (body: Element, leaves: Element[]) => {
       for (const runIdxList of vetoedQuoteRunIndices) {
         const visible = runIdxList
@@ -2458,6 +2524,7 @@ export class DomMutationEngine {
           });
         }
       }
+      reconcileHangingRolesAfterWriteback(body);
       this.stampInlineSemanticRoles(body, bookStyleRoles);
     };
 

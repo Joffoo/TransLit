@@ -114,6 +114,68 @@ export function isEmptyPagebreakAnchor(node: Node): node is Element {
   );
 }
 
+export function hasLeadingHangingMarkerText(rawText: string): boolean {
+  const text = (rawText || '').replace(/^[\s\u00a0\u200b\ufeff]+/, '');
+  if (!text) return false;
+
+  // 1. Explicit bullet / dingbat / symbol markers (excluding em-dash attribution like "——" or "— Author")
+  if (/^[•·∙‣⁃◦●○▪▫■□◆◇◈▸▹▶▷►▻★☆※✓✔✕✖✗✘→⇒➢➣➤❖✦✧§¶](?:\s|\S)/.test(text)) {
+    return true;
+  }
+  if (/^[-–*+]\s+\S/.test(text)) {
+    return true;
+  }
+
+  // 2. Numeric / hierarchical / bracketed numeric markers (1., 1、, 1), (1), （1）, [1], 【1】, 1.2., 1.2.3 ...)
+  // Guard against decimals (3.14, 0.5, 2.5 billion) by starting at 1-9 and forbidding a digit right after dot
+  if (
+    /^(?:[1-9]\d{0,2}(?:\.\d{1,2})*(?:[.．](?!\d)|[、\)）])|\([1-9]\d{0,2}\)|（[1-9]\d{0,2}）|\[[1-9]\d{0,2}\]|【[1-9]\d{0,2}】)(?:\s|\S)/.test(
+      text
+    )
+  ) {
+    return true;
+  }
+  if (/^[1-9]\d?(?:\.\d{1,2}){2,}\s+\S/.test(text)) {
+    return true;
+  }
+
+  // 3. Circled / parenthesized Unicode numerals & letters (①–⑳, ⑴–⒇, ❶–❿, Ⓐ–ⓩ, etc.)
+  if (/^[\u2460-\u249b\u24b6-\u24e9\u2776-\u2793\u3251-\u325f\u32b1-\u32bf]/.test(text)) {
+    return true;
+  }
+
+  // 4. Single Latin letter or Roman numeral markers with explicit delimiter (a), (a), A. ..., IV. ...)
+  if (/^(?:[A-Za-z][\)）、]|\([A-Za-z]\)|（[A-Za-z]）|\[[A-Za-z]\])(?:\s|\S)/.test(text)) {
+    return true;
+  }
+  if (/^(?:[A-Za-z]|(?:[IVX]{1,4}|[ivx]{1,4}))\.\s+\S/.test(text)) {
+    return true;
+  }
+
+  // 5. Chinese ordinal markers (一、, （一）, 第一、, 第1条：, 第一章 序言, 其一、, etc.)
+  if (
+    /^(?:[一二三四五六七八九十百]+[、.．]|[\(（\[【][一二三四五六七八九十百]+[\)）\]】]|第[一二三四五六七八九十百\d]+(?:[条步点项款节章](?:\s|[：:、.．])|[、：:])|其[一二三四五六七八九十][、，：:])/.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  // 6. Short bracketed tags or explicit Q&A / Note / Step labels (【注】, [Note], Q:, 问：, 注：, 步骤1：)
+  if (/^(?:【[^【】\s]{1,6}】|\[[^\[\]\s]{1,8}\])\s*\S/.test(text)) {
+    return true;
+  }
+  if (
+    /^(?:Q\d*|A\d*|Note|Tip|Hint|Step\s*\d+|Rule\s*\d+|Case\s*\d+|Fig\.?\s*\d+|Table\s*\d+|问|答|注|例|提示|注意|要点|步骤\s*\d+|规则\s*\d+|结论)\s*[:：]\s*\S/i.test(
+      text
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function parseCssLengthToEm(raw: string | undefined | null): number | undefined {
   if (!raw) return undefined;
   const val = raw.trim().toLowerCase().replace(/!important$/i, '').trim();
@@ -1275,6 +1337,10 @@ export function buildAdaptiveChineseTypographyCss(
     hanging-punctuation: allow-end;
     text-spacing-trim: space-first;
     text-autospace: normal;
+  }
+  p[data-translit-role="body"]:not([data-translit-indent="none"]):not([data-translit-align="center"]):not([data-translit-align="right"]) {
+    padding-left: 0 !important;
+    margin-left: 0 !important;
   }
 
   /* Orthogonal modifier overrides */

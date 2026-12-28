@@ -9,6 +9,7 @@ import { parseHtmlDocument } from '../utils/domAdapter';
 import {
   CssClassProfile,
   EXCLUDED_PSEUDO_HEADING_CLASSES,
+  hasLeadingHangingMarkerText,
   parseEpubCssProfiles,
   resolveElementVisualStyle
 } from './epubTypography';
@@ -29,6 +30,7 @@ export interface BookStyleCandidate {
   avgLen: number;
   maxConsecutiveRun: number;
   insideBlockquoteRatio: number;
+  leadingMarkerRatio: number;
   samples: string[];
   profile: CssClassProfile;
 }
@@ -156,6 +158,7 @@ export function buildBookStyleCensus(
     maxLen: number;
     maxRun: number;
     bqCount: number;
+    leadingMarkerCount: number;
     samples: Array<{ text: string; len: number }>;
     sawTextElement: boolean;
   }
@@ -176,6 +179,7 @@ export function buildBookStyleCensus(
         maxLen: 0,
         maxRun: 1,
         bqCount: 0,
+        leadingMarkerCount: 0,
         samples: [],
         sawTextElement: false
       };
@@ -247,6 +251,7 @@ export function buildBookStyleCensus(
       const text = (el.textContent || '').replace(/[\s\u00a0]+/g, ' ').trim();
       const isNativeHeading = /^H[1-6]$/.test(tag);
       const inBq = Boolean(el.closest('blockquote'));
+      const hasLeadingMarker = hasLeadingHangingMarkerText(text);
 
       for (const cls of classes) {
         if (SKIP_CLASS_NAME_RE.test(cls)) continue;
@@ -263,6 +268,7 @@ export function buildBookStyleCensus(
         acc.maxLen = Math.max(acc.maxLen, text.length);
         acc.maxRun = Math.max(acc.maxRun, blockRunLengths[idx]);
         if (inBq) acc.bqCount++;
+        if (hasLeadingMarker) acc.leadingMarkerCount++;
         addSample(acc, text);
       }
     });
@@ -328,6 +334,7 @@ export function buildBookStyleCensus(
       avgLen: Math.round(acc.totalLen / Math.max(1, acc.totalCount)),
       maxConsecutiveRun: acc.maxRun,
       insideBlockquoteRatio: Number((acc.bqCount / Math.max(1, acc.totalCount)).toFixed(2)),
+      leadingMarkerRatio: Number((acc.leadingMarkerCount / Math.max(1, acc.totalCount)).toFixed(2)),
       samples: acc.samples.map((s) => s.text),
       profile
     });
@@ -371,6 +378,9 @@ export function buildStyleClassificationPrompt(candidates: BookStyleCandidate[])
     if (c.insideBlockquoteRatio >= 0.3) {
       entry.bq = c.insideBlockquoteRatio;
     }
+    if (c.scope === 'block' && ((c.profile.textIndentEm ?? 0) < 0 || c.leadingMarkerRatio >= 0.3)) {
+      entry.mark = c.leadingMarkerRatio;
+    }
     return entry;
   };
 
@@ -395,7 +405,7 @@ Allowed "role" for "block" classes:
 - "attribution": quote source, author signature, dateline, or credit
 - "callout": highlighted summary/takeaway/definition/sidebar/Q&A callout paragraphs (full declarative sentences in bold are "callout" or "body" with weight:"bold", NEVER headings!)
 - "caption": image/table captions and figure sources
-- "hanging": bibliography, index, glossary, or TOC list items
+- "hanging": ONLY for list, note, glossary, TOC, or numbered bibliography items whose sentences begin with an explicit leading marker (bullet "•"/"-", number/letter/ordinal "1."/"(1)"/"[1]"/"一、", or short label "Q:"/"Note:"). If sentences have NO leading marker at the beginning (e.g. mark:0, unmarked prose, or unmarked references even with negative text-indent), NEVER classify as "hanging" — use "body", "quote", or "callout" instead.
 - "meta": copyright/colophon/publisher front-matter fine print
 - "divider": scene breaks or ornamental separators
 - "ignore": structural wrappers without semantic role
@@ -455,7 +465,7 @@ export function parseStyleClassificationResponse(
 
     if (!BLOCK_STYLE_ROLES.has(rawRole as BlockStyleRole)) continue;
     const isLiOnly = candidate.tags.length > 0 && candidate.tags.every((t) => t === 'li');
-    if (isLiOnly && rawRole === 'hanging') {
+    if (rawRole === 'hanging' && (isLiOnly || candidate.leadingMarkerRatio <= 0)) {
       continue;
     }
     const mapping: CssClassSemanticMapping = {
@@ -533,8 +543,10 @@ export function deriveLocalStyleRoles(candidates: BookStyleCandidate[]): BookSty
     }
     const isLiOnly = c.tags.length > 0 && c.tags.every((t) => t === 'li');
     if (
-      (!isLiOnly && p.textIndentEm !== undefined && p.textIndentEm < 0) ||
-      /(?:^|[\s_-])(?:bib|ref|reference|ind|inda|toc|hang)\d*(?:$|[\s_-])/i.test(cls)
+      !isLiOnly &&
+      c.leadingMarkerRatio >= 0.5 &&
+      ((p.textIndentEm !== undefined && p.textIndentEm < 0) ||
+        /(?:^|[\s_-])(?:bib|ref|reference|toc|hang)\d*(?:$|[\s_-])/i.test(cls))
     ) {
       roles[cls] = { role: 'hanging', scope: 'block' };
       continue;
