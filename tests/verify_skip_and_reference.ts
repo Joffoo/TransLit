@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { EpubService } from '../services/epubService';
 import { PageClassifier } from '../services/pageClassifier';
+import { DecisionBatchRequest, DecisionBatchResult } from '../services/decisionModelService';
 import {
   isFootnoteSourceChapter,
   isChapterEffectivelySkippable,
@@ -330,6 +331,237 @@ async function runTests() {
   assert.equal(outCh1.includes('第一章原文段落译文。'), true, 'Normal chapter must be translated');
 
   console.log('  [OK] EpubService.generateEpub excludeFileNames & isReference passed');
+
+  console.log('--- 4. Testing PageClassifier.classifyChaptersWithDecisionModel ---');
+  const dmChapters: Chapter[] = [
+    makeChapter({
+      id: 'dm-fn',
+      index: 0,
+      fileName: 'Text/notes.xhtml',
+      title: 'Notes',
+      isFootnoteSource: true,
+      isSystemProtected: true,
+      classification: {
+        category: 'footnote_source',
+        disposition: 'system_footnote_source',
+        reason: 'Footnote source',
+        stage: 'local_rule',
+        confidence: 1,
+        isSystemProtected: true
+      }
+    }),
+    makeChapter({
+      id: 'dm-nav',
+      index: 1,
+      fileName: 'Text/nav.xhtml',
+      title: 'Navigation',
+      isNavDocument: true,
+      isSystemProtected: true,
+      classification: {
+        category: 'toc',
+        disposition: 'system_toc',
+        reason: 'Nav doc',
+        stage: 'local_rule',
+        confidence: 1,
+        isSystemProtected: true
+      }
+    }),
+    makeChapter({
+      id: 'dm-toc',
+      index: 2,
+      fileName: 'Text/toc.xhtml',
+      title: 'Table of Contents',
+      isSkippable: true,
+      classification: {
+        category: 'toc',
+        disposition: 'skip',
+        reason: 'Inline TOC',
+        stage: 'local_rule',
+        confidence: 0.98
+      }
+    }),
+    makeChapter({
+      id: 'dm-override',
+      index: 3,
+      fileName: 'Text/preface.xhtml',
+      title: 'Preface',
+      isReference: true,
+      classification: {
+        category: 'front_matter',
+        disposition: 'keep_original',
+        reason: 'User override',
+        stage: 'user_override',
+        confidence: 1
+      }
+    }),
+    makeChapter({
+      id: 'dm-index',
+      index: 4,
+      fileName: 'Text/back_index.xhtml',
+      title: 'Index',
+      content: '<html><body><h1>Index</h1><p>Adolescence, 12, 45; Hikikomori, 3, 18.</p></body></html>',
+      markdown: 'Index\n\nAdolescence, 12, 45; Hikikomori, 3, 18.',
+      classification: {
+        category: 'content',
+        disposition: 'translate',
+        reason: 'Local fallback',
+        stage: 'local_rule',
+        confidence: 0.95
+      }
+    }),
+    makeChapter({
+      id: 'dm-halftitle',
+      index: 5,
+      fileName: 'Text/halftitle.xhtml',
+      title: 'Half Title',
+      content: '<html><body><p>HIKIKOMORI</p></body></html>',
+      markdown: 'HIKIKOMORI',
+      classification: {
+        category: 'ambiguous',
+        disposition: 'translate',
+        reason: 'Transition',
+        stage: 'local_rule',
+        confidence: 0.55
+      }
+    }),
+    makeChapter({
+      id: 'dm-copy',
+      index: 6,
+      fileName: 'Text/legal_info.xhtml',
+      title: 'Copyright',
+      content: '<html><body><p>Published by University Press. All rights reserved.</p></body></html>',
+      markdown: 'Published by University Press. All rights reserved.',
+      classification: {
+        category: 'ambiguous',
+        disposition: 'translate',
+        reason: 'Transition',
+        stage: 'local_rule',
+        confidence: 0.55
+      }
+    }),
+    makeChapter({
+      id: 'dm-ch1',
+      index: 7,
+      fileName: 'Text/chapter01.xhtml',
+      title: 'Chapter 1',
+      content: '<html><body><p>Long narrative prose about modern psychology and youth.</p></body></html>',
+      markdown: 'Long narrative prose about modern psychology and youth.',
+      classification: {
+        category: 'content',
+        disposition: 'translate',
+        reason: 'Primary content',
+        stage: 'local_rule',
+        confidence: 0.95
+      }
+    })
+  ];
+
+  const decisionRequests: DecisionBatchRequest[] = [];
+  const mockDecisionService = {
+    async decide(req: DecisionBatchRequest): Promise<DecisionBatchResult> {
+      decisionRequests.push(req);
+      const answers: DecisionBatchResult['answers'] = {};
+      for (const qid of Object.keys(req.questions)) {
+        const lineMatch = req.input.split('\n').find((line) => line.includes(`[${qid.toUpperCase()}]`)) || '';
+        if (lineMatch.includes('Text/back_index.xhtml')) {
+          answers[qid] = {
+            type: 'choice',
+            choice: 'keep_original',
+            probabilities: { translate: 0.04, keep_original: 0.94, skip: 0.02 },
+            confidence: 0.94
+          };
+        } else if (lineMatch.includes('Text/halftitle.xhtml')) {
+          answers[qid] = {
+            type: 'choice',
+            choice: 'keep_original',
+            probabilities: { translate: 0.06, keep_original: 0.91, skip: 0.03 },
+            confidence: 0.91
+          };
+        } else if (lineMatch.includes('Text/legal_info.xhtml')) {
+          answers[qid] = {
+            type: 'choice',
+            choice: 'skip',
+            probabilities: { translate: 0.01, keep_original: 0.01, skip: 0.98 },
+            confidence: 0.98
+          };
+        } else {
+          answers[qid] = {
+            type: 'choice',
+            choice: 'translate',
+            probabilities: { translate: 0.97, keep_original: 0.02, skip: 0.01 },
+            confidence: 0.97
+          };
+        }
+      }
+      return {
+        answers,
+        usage: { totalInputTokens: 120, totalOutputTokens: 0, totalTokens: 120 },
+        batchCount: 1
+      };
+    }
+  };
+
+  const updatedIndices: number[] = [];
+  const dmClassified = await classifier.classifyChaptersWithDecisionModel(
+    dmChapters,
+    mockDecisionService,
+    (_ch, idx) => updatedIndices.push(idx)
+  );
+
+  assert.equal(decisionRequests.length, 1);
+  assert.equal(Object.keys(decisionRequests[0].questions).length, 4);
+  assert.equal(decisionRequests[0].input.includes('Text/notes.xhtml'), false);
+  assert.equal(decisionRequests[0].input.includes('Text/nav.xhtml'), false);
+  assert.equal(decisionRequests[0].input.includes('Text/toc.xhtml'), false);
+  assert.equal(decisionRequests[0].input.includes('Text/preface.xhtml'), false);
+  assert.deepEqual(updatedIndices, [4, 5, 6, 7]);
+
+  assert.equal(dmClassified[0].classification?.disposition, 'system_footnote_source');
+  assert.equal(dmClassified[0].classification?.stage, 'local_rule');
+  assert.equal(dmClassified[1].classification?.disposition, 'system_toc');
+  assert.equal(dmClassified[2].classification?.category, 'toc');
+  assert.equal(dmClassified[3].classification?.stage, 'user_override');
+  assert.equal(dmClassified[3].classification?.disposition, 'keep_original');
+
+  assert.equal(dmClassified[4].classification?.disposition, 'keep_original');
+  assert.equal(dmClassified[4].classification?.stage, 'decision_model');
+  assert.equal(dmClassified[4].classification?.confidence, 0.94);
+  assert.equal(dmClassified[4].isReference, true);
+  assert.equal(dmClassified[4].isSkippable, false);
+
+  assert.equal(dmClassified[5].classification?.disposition, 'keep_original');
+  assert.equal(dmClassified[5].classification?.stage, 'decision_model');
+  assert.equal(dmClassified[5].classification?.confidence, 0.91);
+  assert.equal(dmClassified[5].isReference, true);
+
+  assert.equal(dmClassified[6].classification?.disposition, 'skip');
+  assert.equal(dmClassified[6].classification?.stage, 'decision_model');
+  assert.equal(dmClassified[6].classification?.confidence, 0.98);
+  assert.equal(dmClassified[6].isSkippable, true);
+
+  assert.equal(dmClassified[7].classification?.disposition, 'translate');
+  assert.equal(dmClassified[7].classification?.stage, 'decision_model');
+  assert.equal(dmClassified[7].classification?.confidence, 0.97);
+  assert.equal(dmClassified[7].isSkippable, false);
+  assert.equal(dmClassified[7].isReference, false);
+
+  let lightweightFallbackCalled = false;
+  const fallbackChapters = await classifier.classifyAmbiguousPagesAi(
+    [ambiguousCh],
+    async () => {
+      lightweightFallbackCalled = true;
+      return {
+        category: 'front_matter',
+        disposition: 'translate',
+        reason: 'Preface',
+        confidence: 0.88
+      };
+    }
+  );
+  assert.equal(lightweightFallbackCalled, true);
+  assert.equal(fallbackChapters[0].classification?.stage, 'lightweight_ai');
+
+  console.log('  [OK] PageClassifier.classifyChaptersWithDecisionModel & fallback passed');
   console.log('\n[PASS] ALL_SKIP_AND_REFERENCE_VERIFICATIONS_SUCCESSFUL');
 }
 

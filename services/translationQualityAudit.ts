@@ -1,6 +1,11 @@
 import { Chapter } from '../types';
 import { GlossaryEntry } from '../utils/glossaryUtils';
 import { isChapterNonTranslatable } from '../utils/chapterUtils';
+import {
+  DecisionModelService,
+  DecisionQuestion,
+  MAX_DECISION_QUESTIONS_PER_BATCH
+} from './decisionModelService';
 
 export type QualityIssueKind =
   | 'protocol_tag_leak'
@@ -22,6 +27,9 @@ export interface QualityAuditIssue {
   prevTranslatedParagraph?: string;
   nextTranslatedParagraph?: string;
   autoCleanable: boolean;
+  decisionScore?: number;
+  decisionConfidence?: number;
+  decisionReason?: string;
 }
 
 export interface QualityAuditSummary {
@@ -32,6 +40,22 @@ export interface QualityAuditSummary {
   corruptedCharCount: number;
   autoCleanableCount: number;
   issues: QualityAuditIssue[];
+  clearedIssues?: QualityAuditIssue[];
+  decisionModelUsed?: boolean;
+}
+
+export interface MixedLanguageAuditCandidate {
+  chapterIndex: number;
+  chapterTitle: string;
+  paragraphIndex: number;
+  kind: 'mixed_inline_word' | 'untranslated_segment';
+  severity: 'warning' | 'error';
+  reason: string;
+  matchedTerms: string[];
+  translatedParagraph: string;
+  sourceParagraph: string;
+  prevTranslatedParagraph?: string;
+  nextTranslatedParagraph?: string;
 }
 
 export interface QualityAuditOptions {
@@ -76,6 +100,10 @@ const PAREN_GLOSS_RE = /[（(][^（）()]{1,120}[)）]/g;
 const BOOK_TITLE_RE = /《[^》]{1,80}》/g;
 const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/g;
 const LATIN_WORD_RE = /[A-Za-z]+(?:['’-][A-Za-z]+)*/g;
+const BROAD_LATIN_WORD_RE = /[A-Za-z]{2,}(?:['’-][A-Za-z]+)*/g;
+const JAPANESE_KANA_RUN_RE = /[\u3040-\u30ff]+/g;
+const HANGUL_RUN_RE = /[\uac00-\ud7af]+/g;
+const CYRILLIC_RUN_RE = /[\u0400-\u04ff]+/g;
 
 export function splitParagraphs(text: string | undefined): string[] {
   if (!text) return [];
@@ -274,6 +302,392 @@ export function getActiveSourceMarkdown(chapter: Chapter): string {
   return chapter.slottedMarkdown || chapter.markdown || '';
 }
 
+function summarizeQualityIssues(
+  issues: QualityAuditIssue[],
+  extra?: { clearedIssues?: QualityAuditIssue[]; decisionModelUsed?: boolean }
+): QualityAuditSummary {
+  let protocolLeakCount = 0;
+  let mixedInlineCount = 0;
+  let untranslatedCount = 0;
+  let corruptedCharCount = 0;
+  let autoCleanableCount = 0;
+
+  for (const issue of issues) {
+    if (issue.kind === 'protocol_tag_leak') protocolLeakCount++;
+    else if (issue.kind === 'mixed_inline_word') mixedInlineCount++;
+    else if (issue.kind === 'untranslated_segment') untranslatedCount++;
+    else if (issue.kind === 'corrupted_char') corruptedCharCount++;
+    if (issue.autoCleanable) autoCleanableCount++;
+  }
+
+  return {
+    totalIssues: issues.length,
+    protocolLeakCount,
+    mixedInlineCount,
+    untranslatedCount,
+    corruptedCharCount,
+    autoCleanableCount,
+    issues,
+    ...(extra?.clearedIssues !== undefined ? { clearedIssues: extra.clearedIssues } : {}),
+    ...(extra?.decisionModelUsed !== undefined ? { decisionModelUsed: extra.decisionModelUsed } : {})
+  };
+}
+
+function collectDeterministicParagraphIssues(
+  chIdx: number,
+  chapterTitle: string,
+  pIdx: number,
+  trPara: string,
+  srcPara: string,
+  prevPara: string | undefined,
+  nextPara: string | undefined,
+  ignoredIssueIds: Set<string>
+): { issues: QualityAuditIssue[]; bodyAfterLeakStrip: string } {
+  const issues: QualityAuditIssue[] = [];
+  const leakRes = stripLeakedProtocolTags(trPara, srcPara);
+
+  if (leakRes.removedTags.length > 0) {
+    const id = `${chIdx}:${pIdx}:protocol_tag_leak`;
+    if (!ignoredIssueIds.has(id)) {
+      issues.push({
+        id,
+        chapterIndex: chIdx,
+        chapterTitle,
+        paragraphIndex: pIdx,
+        kind: 'protocol_tag_leak',
+        severity: 'error',
+        reason: `残留模型协议标记：${leakRes.removedTags.join('、')}`,
+        matchedTerms: leakRes.removedTags,
+        translatedParagraph: trPara,
+        sourceParagraph: srcPara,
+        prevTranslatedParagraph: prevPara,
+        nextTranslatedParagraph: nextPara,
+        autoCleanable: true
+      });
+    }
+  }
+
+  if (trPara.includes('\uFFFD')) {
+    const id = `${chIdx}:${pIdx}:corrupted_char`;
+    if (!ignoredIssueIds.has(id)) {
+      issues.push({
+        id,
+        chapterIndex: chIdx,
+        chapterTitle,
+        paragraphIndex: pIdx,
+        kind: 'corrupted_char',
+        severity: 'error',
+        reason: '段落包含乱码替换字符（）',
+        matchedTerms: ['\uFFFD'],
+        translatedParagraph: trPara,
+        sourceParagraph: srcPara,
+        prevTranslatedParagraph: prevPara,
+        nextTranslatedParagraph: nextPara,
+        autoCleanable: false
+      });
+    }
+  }
+
+  const bodyAfterLeakStrip = leakRes.removedTags.length > 0 ? leakRes.cleanedText : trPara;
+  return { issues, bodyAfterLeakStrip };
+}
+
+function detectUntranslatedSegmentDetail(
+  bodyAfterLeakStrip: string,
+  srcPara: string
+): { isUntranslated: boolean; isWholeParagraph: boolean; matchedTerms: string[]; reason: string } {
+  const prose = stripNonProseNoise(bodyAfterLeakStrip);
+  const cjkCount = countCjkChars(prose);
+  const trLatinWords = extractLatinWords(prose);
+  const trLatinChars = trLatinWords.reduce((sum, w) => sum + w.length, 0);
+  const totalAlphaCjk = cjkCount + trLatinChars;
+  const cjkRatio = totalAlphaCjk > 0 ? cjkCount / totalAlphaCjk : 1;
+
+  const srcLatinWords = extractLatinWords(stripNonProseNoise(srcPara));
+  const jaccard = computeWordJaccard(trLatinWords, srcLatinWords);
+
+  const nonTitleLowerCount = trLatinWords.filter(
+    (w) => /^[a-z]/.test(w) && !COMMON_LOANWORDS.has(w.toLowerCase())
+  ).length;
+
+  const isWholeParagraphUntranslated =
+    (trLatinWords.length >= 5 && trLatinChars >= 28 && cjkRatio < 0.15 && nonTitleLowerCount >= 2) ||
+    (trLatinWords.length >= 4 && jaccard >= 0.8 && cjkCount < 4 && nonTitleLowerCount >= 1);
+
+  const longRuns = isWholeParagraphUntranslated
+    ? []
+    : findLongUntranslatedLatinRuns(bodyAfterLeakStrip);
+
+  if (isWholeParagraphUntranslated || longRuns.length > 0) {
+    return {
+      isUntranslated: true,
+      isWholeParagraph: isWholeParagraphUntranslated,
+      matchedTerms: isWholeParagraphUntranslated
+        ? [bodyAfterLeakStrip.slice(0, 80)]
+        : longRuns.slice(0, 3),
+      reason: isWholeParagraphUntranslated
+        ? '疑似整段未翻译（原文残留比例过高）'
+        : `段落中存在连续未翻译外文片段（${longRuns.length} 处）`
+    };
+  }
+
+  return {
+    isUntranslated: false,
+    isWholeParagraph: false,
+    matchedTerms: [],
+    reason: ''
+  };
+}
+
+function extractBroadForeignTerms(
+  text: string,
+  glossaryAllowed: Set<string>,
+  ignoredTerms: Set<string>
+): string[] {
+  const cleaned = stripNonProseNoise(text);
+  const terms: string[] = [];
+  const seen = new Set<string>();
+
+  const pushTerm = (term: string) => {
+    const lower = term.toLowerCase();
+    if (seen.has(lower)) return;
+    if (ignoredTerms.has(lower)) return;
+    if (glossaryAllowed.has(lower)) return;
+    seen.add(lower);
+    terms.push(term);
+  };
+
+  const latinRe = new RegExp(BROAD_LATIN_WORD_RE.source, 'g');
+  let match: RegExpExecArray | null;
+  while ((match = latinRe.exec(cleaned)) !== null) {
+    const word = match[0];
+    if (isAttachedToDigit(cleaned, match.index, word.length)) continue;
+    pushTerm(word);
+  }
+
+  for (const scriptRe of [JAPANESE_KANA_RUN_RE, HANGUL_RUN_RE, CYRILLIC_RUN_RE]) {
+    const re = new RegExp(scriptRe.source, 'g');
+    while ((match = re.exec(cleaned)) !== null) {
+      pushTerm(match[0]);
+    }
+  }
+
+  return terms;
+}
+
+export function extractMixedLanguageAuditCandidates(
+  chapters: Chapter[],
+  options: QualityAuditOptions = {}
+): MixedLanguageAuditCandidate[] {
+  if (!isChineseTargetLanguage(options.targetLanguage)) return [];
+
+  const smartSkip = options.smartSkip ?? true;
+  const glossaryAllowed = buildGlossaryAllowedWords(options.glossaryEntries);
+  const ignoredTerms = new Set(
+    Array.from(options.ignoredTerms || []).map((t) => t.trim().toLowerCase()).filter(Boolean)
+  );
+  const ignoredIssueIds = new Set(Array.from(options.ignoredIssueIds || []));
+  const candidates: MixedLanguageAuditCandidate[] = [];
+
+  for (let chIdx = 0; chIdx < chapters.length; chIdx++) {
+    const ch = chapters[chIdx];
+    if (isChapterNonTranslatable(ch, smartSkip)) continue;
+
+    const trMd = getActiveTranslatedMarkdown(ch);
+    if (!trMd.trim()) continue;
+
+    const srcMd = getActiveSourceMarkdown(ch);
+    const trParas = splitParagraphs(trMd);
+    const srcParas = splitParagraphs(srcMd);
+    const chapterTitle = ch.title || ch.fileName;
+
+    for (let pIdx = 0; pIdx < trParas.length; pIdx++) {
+      const trPara = trParas[pIdx];
+      const srcPara = pIdx < srcParas.length ? srcParas[pIdx] : '';
+      const leakRes = stripLeakedProtocolTags(trPara, srcPara);
+      const bodyAfterLeakStrip = leakRes.removedTags.length > 0 ? leakRes.cleanedText : trPara;
+      if (!bodyAfterLeakStrip.trim()) continue;
+
+      const broadTerms = extractBroadForeignTerms(bodyAfterLeakStrip, glossaryAllowed, ignoredTerms);
+      if (broadTerms.length === 0) continue;
+
+      const untranslatedDetail = detectUntranslatedSegmentDetail(bodyAfterLeakStrip, srcPara);
+      const kind: 'mixed_inline_word' | 'untranslated_segment' = untranslatedDetail.isUntranslated
+        ? 'untranslated_segment'
+        : 'mixed_inline_word';
+
+      const id = `${chIdx}:${pIdx}:${kind}`;
+      if (ignoredIssueIds.has(id)) continue;
+
+      const prevPara = pIdx > 0 ? trParas[pIdx - 1] : undefined;
+      const nextPara = pIdx + 1 < trParas.length ? trParas[pIdx + 1] : undefined;
+      const matchedTerms = untranslatedDetail.isUntranslated
+        ? untranslatedDetail.matchedTerms
+        : broadTerms;
+      const reason = untranslatedDetail.isUntranslated
+        ? untranslatedDetail.reason
+        : `句中夹杂疑似未译外文词：${broadTerms.slice(0, 6).join('、')}`;
+
+      candidates.push({
+        chapterIndex: chIdx,
+        chapterTitle,
+        paragraphIndex: pIdx,
+        kind,
+        severity: kind === 'untranslated_segment' ? 'error' : 'warning',
+        reason,
+        matchedTerms,
+        translatedParagraph: trPara,
+        sourceParagraph: srcPara,
+        prevTranslatedParagraph: prevPara,
+        nextTranslatedParagraph: nextPara
+      });
+    }
+  }
+
+  return candidates;
+}
+
+export async function auditBookWithDecisionModel(
+  chapters: Chapter[],
+  decisionService: Pick<DecisionModelService, 'decide'> | null | undefined,
+  options: QualityAuditOptions = {}
+): Promise<QualityAuditSummary> {
+  if (!decisionService) {
+    const baseline = auditBookTranslationQuality(chapters, options);
+    return {
+      ...baseline,
+      clearedIssues: [],
+      decisionModelUsed: false
+    };
+  }
+
+  const smartSkip = options.smartSkip ?? true;
+  const ignoredIssueIds = new Set(Array.from(options.ignoredIssueIds || []));
+  const issues: QualityAuditIssue[] = [];
+  const clearedIssues: QualityAuditIssue[] = [];
+
+  for (let chIdx = 0; chIdx < chapters.length; chIdx++) {
+    const ch = chapters[chIdx];
+    if (isChapterNonTranslatable(ch, smartSkip)) continue;
+
+    const trMd = getActiveTranslatedMarkdown(ch);
+    if (!trMd.trim()) continue;
+
+    const srcMd = getActiveSourceMarkdown(ch);
+    const trParas = splitParagraphs(trMd);
+    const srcParas = splitParagraphs(srcMd);
+    const chapterTitle = ch.title || ch.fileName;
+
+    for (let pIdx = 0; pIdx < trParas.length; pIdx++) {
+      const trPara = trParas[pIdx];
+      const srcPara = pIdx < srcParas.length ? srcParas[pIdx] : '';
+      const prevPara = pIdx > 0 ? trParas[pIdx - 1] : undefined;
+      const nextPara = pIdx + 1 < trParas.length ? trParas[pIdx + 1] : undefined;
+      const det = collectDeterministicParagraphIssues(
+        chIdx,
+        chapterTitle,
+        pIdx,
+        trPara,
+        srcPara,
+        prevPara,
+        nextPara,
+        ignoredIssueIds
+      );
+      issues.push(...det.issues);
+    }
+  }
+
+  const candidates = extractMixedLanguageAuditCandidates(chapters, options);
+  for (let start = 0; start < candidates.length; start += MAX_DECISION_QUESTIONS_PER_BATCH) {
+    const slice = candidates.slice(start, start + MAX_DECISION_QUESTIONS_PER_BATCH);
+    const inputBlocks: string[] = [];
+    const questions: Record<string, DecisionQuestion> = {};
+
+    for (let i = 0; i < slice.length; i++) {
+      const cand = slice[i];
+      const qid = `c_${start + i}`;
+      inputBlocks.push(
+        `[${qid}] (flagged_terms=${JSON.stringify(cand.matchedTerms)})\n${cand.translatedParagraph}`
+      );
+      questions[qid] = {
+        type: 'noul',
+        instructions: `In Chinese translated book paragraph [${qid}], is there an accidental untranslated foreign word, phrase, or script leak that hurts Chinese reading fluency and should be retranslated/fixed?`,
+        criteria: {
+          true_description:
+            'Contains an accidental untranslated foreign common word, verb/noun/clause, or non-Chinese script (like insults, Disagree, ひきこもり, or an untranslated sentence/clause) where fluent Chinese should have been used.',
+          false_description:
+            'All foreign text is intentional and acceptable in a Chinese book: person/brand/organization names (e.g. Joanna, Cleo, NASA, Environmental and Energy Study Institute), acronyms and their parenthetical expansions (e.g. NEET / Not in Education...), quoted example words (e.g. "happy"), or italicized linguistic/foreign terms explicitly discussed as concepts (e.g. <i>hikikomori</i>, <i>social withdrawal</i>).'
+        }
+      };
+    }
+
+    const result = await decisionService.decide({
+      input: inputBlocks.join('\n\n'),
+      questions
+    });
+
+    for (let i = 0; i < slice.length; i++) {
+      const cand = slice[i];
+      const qid = `c_${start + i}`;
+      const ans = result.answers[qid];
+      const noul = ans && ans.type === 'noul' ? ans.noul : 1;
+      const confidence = ans && ans.type === 'noul' ? ans.confidence : 0.5;
+      const id = `${cand.chapterIndex}:${cand.paragraphIndex}:${cand.kind}`;
+
+      if (noul >= 0.5) {
+        issues.push({
+          id,
+          chapterIndex: cand.chapterIndex,
+          chapterTitle: cand.chapterTitle,
+          paragraphIndex: cand.paragraphIndex,
+          kind: cand.kind,
+          severity: cand.severity,
+          reason: cand.reason,
+          matchedTerms: cand.matchedTerms,
+          translatedParagraph: cand.translatedParagraph,
+          sourceParagraph: cand.sourceParagraph,
+          prevTranslatedParagraph: cand.prevTranslatedParagraph,
+          nextTranslatedParagraph: cand.nextTranslatedParagraph,
+          autoCleanable: false,
+          decisionScore: noul,
+          decisionConfidence: confidence,
+          decisionReason: '决策模型判定为未译残留'
+        });
+      } else {
+        clearedIssues.push({
+          id,
+          chapterIndex: cand.chapterIndex,
+          chapterTitle: cand.chapterTitle,
+          paragraphIndex: cand.paragraphIndex,
+          kind: cand.kind,
+          severity: cand.severity,
+          reason: cand.reason,
+          matchedTerms: cand.matchedTerms,
+          translatedParagraph: cand.translatedParagraph,
+          sourceParagraph: cand.sourceParagraph,
+          prevTranslatedParagraph: cand.prevTranslatedParagraph,
+          nextTranslatedParagraph: cand.nextTranslatedParagraph,
+          autoCleanable: false,
+          decisionScore: noul,
+          decisionConfidence: confidence,
+          decisionReason: '决策模型判定为合理保留或专名'
+        });
+      }
+    }
+  }
+
+  const compareIssues = (a: QualityAuditIssue, b: QualityAuditIssue) =>
+    a.chapterIndex - b.chapterIndex || a.paragraphIndex - b.paragraphIndex;
+
+  issues.sort(compareIssues);
+  clearedIssues.sort(compareIssues);
+
+  return summarizeQualityIssues(issues, {
+    clearedIssues,
+    decisionModelUsed: true
+  });
+}
+
 export function auditBookTranslationQuality(
   chapters: Chapter[],
   options: QualityAuditOptions = {}
@@ -312,6 +726,7 @@ export function auditBookTranslationQuality(
     const srcMd = getActiveSourceMarkdown(ch);
     const trParas = splitParagraphs(trMd);
     const srcParas = splitParagraphs(srcMd);
+    const chapterTitle = ch.title || ch.fileName;
 
     for (let pIdx = 0; pIdx < trParas.length; pIdx++) {
       const trPara = trParas[pIdx];
@@ -319,91 +734,35 @@ export function auditBookTranslationQuality(
       const prevPara = pIdx > 0 ? trParas[pIdx - 1] : undefined;
       const nextPara = pIdx + 1 < trParas.length ? trParas[pIdx + 1] : undefined;
 
-      const leakRes = stripLeakedProtocolTags(trPara, srcPara);
-      if (leakRes.removedTags.length > 0) {
-        const id = `${chIdx}:${pIdx}:protocol_tag_leak`;
-        if (!ignoredIssueIds.has(id)) {
-          issues.push({
-            id,
-            chapterIndex: chIdx,
-            chapterTitle: ch.title || ch.fileName,
-            paragraphIndex: pIdx,
-            kind: 'protocol_tag_leak',
-            severity: 'error',
-            reason: `残留模型协议标记：${leakRes.removedTags.join('、')}`,
-            matchedTerms: leakRes.removedTags,
-            translatedParagraph: trPara,
-            sourceParagraph: srcPara,
-            prevTranslatedParagraph: prevPara,
-            nextTranslatedParagraph: nextPara,
-            autoCleanable: true
-          });
-        }
-      }
-
-      if (trPara.includes('\uFFFD')) {
-        const id = `${chIdx}:${pIdx}:corrupted_char`;
-        if (!ignoredIssueIds.has(id)) {
-          issues.push({
-            id,
-            chapterIndex: chIdx,
-            chapterTitle: ch.title || ch.fileName,
-            paragraphIndex: pIdx,
-            kind: 'corrupted_char',
-            severity: 'error',
-            reason: '段落包含乱码替换字符（）',
-            matchedTerms: ['\uFFFD'],
-            translatedParagraph: trPara,
-            sourceParagraph: srcPara,
-            prevTranslatedParagraph: prevPara,
-            nextTranslatedParagraph: nextPara,
-            autoCleanable: false
-          });
-        }
-      }
+      const det = collectDeterministicParagraphIssues(
+        chIdx,
+        chapterTitle,
+        pIdx,
+        trPara,
+        srcPara,
+        prevPara,
+        nextPara,
+        ignoredIssueIds
+      );
+      issues.push(...det.issues);
 
       if (!isChineseTarget) continue;
 
-      const bodyAfterLeakStrip = leakRes.cleanedText || trPara;
-      const prose = stripNonProseNoise(bodyAfterLeakStrip);
-      const cjkCount = countCjkChars(prose);
-      const trLatinWords = extractLatinWords(prose);
-      const trLatinChars = trLatinWords.reduce((sum, w) => sum + w.length, 0);
-      const totalAlphaCjk = cjkCount + trLatinChars;
-      const cjkRatio = totalAlphaCjk > 0 ? cjkCount / totalAlphaCjk : 1;
+      const bodyAfterLeakStrip = det.bodyAfterLeakStrip || trPara;
+      const untranslatedDetail = detectUntranslatedSegmentDetail(bodyAfterLeakStrip, srcPara);
 
-      const srcLatinWords = extractLatinWords(stripNonProseNoise(srcPara));
-      const jaccard = computeWordJaccard(trLatinWords, srcLatinWords);
-
-      const nonTitleLowerCount = trLatinWords.filter(
-        (w) => /^[a-z]/.test(w) && !COMMON_LOANWORDS.has(w.toLowerCase())
-      ).length;
-
-      const isWholeParagraphUntranslated =
-        (trLatinWords.length >= 5 && trLatinChars >= 28 && cjkRatio < 0.15 && nonTitleLowerCount >= 2) ||
-        (trLatinWords.length >= 4 && jaccard >= 0.8 && cjkCount < 4 && nonTitleLowerCount >= 1);
-
-      const longRuns = isWholeParagraphUntranslated
-        ? []
-        : findLongUntranslatedLatinRuns(bodyAfterLeakStrip);
-
-      if (isWholeParagraphUntranslated || longRuns.length > 0) {
+      if (untranslatedDetail.isUntranslated) {
         const id = `${chIdx}:${pIdx}:untranslated_segment`;
         if (!ignoredIssueIds.has(id)) {
-          const matchedTerms = isWholeParagraphUntranslated
-            ? [bodyAfterLeakStrip.slice(0, 80)]
-            : longRuns.slice(0, 3);
           issues.push({
             id,
             chapterIndex: chIdx,
-            chapterTitle: ch.title || ch.fileName,
+            chapterTitle,
             paragraphIndex: pIdx,
             kind: 'untranslated_segment',
             severity: 'error',
-            reason: isWholeParagraphUntranslated
-              ? '疑似整段未翻译（原文残留比例过高）'
-              : `段落中存在连续未翻译外文片段（${longRuns.length} 处）`,
-            matchedTerms,
+            reason: untranslatedDetail.reason,
+            matchedTerms: untranslatedDetail.matchedTerms,
             translatedParagraph: trPara,
             sourceParagraph: srcPara,
             prevTranslatedParagraph: prevPara,
@@ -428,7 +787,7 @@ export function auditBookTranslationQuality(
           issues.push({
             id,
             chapterIndex: chIdx,
-            chapterTitle: ch.title || ch.fileName,
+            chapterTitle,
             paragraphIndex: pIdx,
             kind: 'mixed_inline_word',
             severity: 'warning',
@@ -445,27 +804,5 @@ export function auditBookTranslationQuality(
     }
   }
 
-  let protocolLeakCount = 0;
-  let mixedInlineCount = 0;
-  let untranslatedCount = 0;
-  let corruptedCharCount = 0;
-  let autoCleanableCount = 0;
-
-  for (const issue of issues) {
-    if (issue.kind === 'protocol_tag_leak') protocolLeakCount++;
-    else if (issue.kind === 'mixed_inline_word') mixedInlineCount++;
-    else if (issue.kind === 'untranslated_segment') untranslatedCount++;
-    else if (issue.kind === 'corrupted_char') corruptedCharCount++;
-    if (issue.autoCleanable) autoCleanableCount++;
-  }
-
-  return {
-    totalIssues: issues.length,
-    protocolLeakCount,
-    mixedInlineCount,
-    untranslatedCount,
-    corruptedCharCount,
-    autoCleanableCount,
-    issues
-  };
+  return summarizeQualityIssues(issues);
 }

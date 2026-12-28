@@ -14,11 +14,16 @@ import {
 import { RECOMMENDED_TRANSLATION_PROMPT, TWO_STEP_BASE_PROMPT } from '../prompts';
 import { AiService, AiServiceOptions, splitTextIntoChunks } from './geminiService';
 import {
+  QualityAuditOptions,
+  QualityAuditSummary,
+  auditBookWithDecisionModel,
   getActiveSourceMarkdown,
   getActiveTranslatedMarkdown,
   splitParagraphs,
   stripLeakedProtocolTags
 } from './translationQualityAudit';
+import { hasConfiguredDecisionModel } from './apiProfileService';
+import { DecisionModelService } from './decisionModelService';
 import { parseEpubCssProfiles } from './domMutationEngine';
 import { FootnotePool } from './footnotePool';
 import { InMemorySessionStore, SessionStore } from './persistenceService';
@@ -2173,6 +2178,27 @@ export class BookTranslationSession {
       this.emitLog(`单段重译失败（「${ch.title}」第 ${paragraphIndex + 1} 段）：${errMsg}`, 'error');
       return { success: false, error: errMsg };
     }
+  }
+
+  async auditQuality(
+    options?: QualityAuditOptions & {
+      decisionService?: Pick<DecisionModelService, 'decide'> | null;
+    }
+  ): Promise<QualityAuditSummary> {
+    const decisionService =
+      options?.decisionService !== undefined
+        ? options.decisionService
+        : hasConfiguredDecisionModel(this.config.decisionModel)
+          ? new DecisionModelService(this.config.decisionModel!)
+          : null;
+
+    return auditBookWithDecisionModel(this.chapters, decisionService, {
+      targetLanguage: options?.targetLanguage ?? 'Chinese (Simplified)',
+      smartSkip: options?.smartSkip ?? this.config.smartSkip,
+      glossaryEntries: options?.glossaryEntries ?? this.savedGlossaryEntries,
+      ignoredTerms: options?.ignoredTerms,
+      ignoredIssueIds: options?.ignoredIssueIds
+    });
   }
 
   async prepareEpubExportContext(options?: {

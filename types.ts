@@ -31,7 +31,7 @@ export interface PageClassification {
   category: PageCategory;
   disposition: PageDisposition;
   reason: string;
-  stage: 'local_rule' | 'lightweight_ai' | 'user_override';
+  stage: 'local_rule' | 'lightweight_ai' | 'decision_model' | 'user_override';
   confidence: number;
   isSystemProtected?: boolean;
 }

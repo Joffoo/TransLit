@@ -32,11 +32,21 @@ import {
 import { AiService, splitTextIntoChunks } from './services/geminiService';
 import {
   auditBookTranslationQuality,
+  auditBookWithDecisionModel,
   QualityAuditIssue,
+  QualityAuditSummary,
   stripLeakedProtocolTags
 } from './services/translationQualityAudit';
 import { PersistenceService } from './services/persistenceService';
-import { loadApiProfileStore, getActiveProfile, hasValidApiProfileStore } from './services/apiProfileService';
+import {
+  loadApiProfileStore,
+  getActiveProfile,
+  hasValidApiProfileStore,
+  loadDecisionModelConfig,
+  saveDecisionModelConfig,
+  hasConfiguredDecisionModel
+} from './services/apiProfileService';
+import { DecisionModelService } from './services/decisionModelService';
 import { LanguageDetectionSource } from './services/languageDetectionService';
 import { PageClassifier } from './services/pageClassifier';
 import { StyleClassifier } from './services/styleClassifier';
@@ -131,6 +141,11 @@ const App: React.FC = () => {
   const lastDownloadUrlRef = useRef<string | null>(null);
   const liveGlossaryRef = useRef<string>('');
   const lastSavedConfigJsonRef = useRef<string>(JSON.stringify(DEFAULT_CONFIG));
+  const decisionModelInitDoneRef = useRef<boolean>(false);
+  const [decisionAuditState, setDecisionAuditState] = useState<{
+    key: string;
+    summary: QualityAuditSummary;
+  } | null>(null);
 
   const epubService = useRef(new EpubService());
   const persistenceService = useRef(new PersistenceService());
@@ -235,6 +250,7 @@ const App: React.FC = () => {
       try {
         await persistenceService.current.init();
 
+        const localDecisionModelConfig = loadDecisionModelConfig();
         const profileStore = loadApiProfileStore();
         const activeProfile = getActiveProfile(profileStore);
         const hasSavedProfilesStore = hasValidApiProfileStore();
@@ -332,10 +348,15 @@ const App: React.FC = () => {
 
             await bookSession.loadGlossaryFromStore({ recoverLegacyOrder: true });
 
-            const mergedRestoredConfig = { ...session.config, ...localApiConfig };
+            const mergedRestoredConfig = {
+              ...session.config,
+              ...localApiConfig,
+              decisionModel: localDecisionModelConfig
+            };
             lastSavedConfigJsonRef.current = JSON.stringify(mergedRestoredConfig);
             bookSession.setConfig(mergedRestoredConfig);
             setConfig(mergedRestoredConfig);
+            decisionModelInitDoneRef.current = true;
 
             if (session.bookStyleRoles && Object.keys(session.bookStyleRoles).length > 0) {
               updateBookStyleRoles(session.bookStyleRoles);
@@ -373,19 +394,30 @@ const App: React.FC = () => {
           }
         } else {
           setConfig((prev) => {
-            const merged = { ...prev, ...localApiConfig };
+            const merged = {
+              ...prev,
+              ...localApiConfig,
+              decisionModel: localDecisionModelConfig
+            };
             lastSavedConfigJsonRef.current = JSON.stringify(merged);
             bookSession.setConfig(merged);
             return merged;
           });
+          decisionModelInitDoneRef.current = true;
         }
       } catch (e) {
         console.error('Failed to initialize persistence:', e);
         addLog('自动持久化缓存初始化失败。', 'error');
+        decisionModelInitDoneRef.current = true;
       }
     };
     init();
   }, []);
+
+  useEffect(() => {
+    if (!decisionModelInitDoneRef.current || !config.decisionModel) return;
+    saveDecisionModelConfig(config.decisionModel);
+  }, [config.decisionModel]);
 
   useEffect(() => {
     if (
@@ -674,12 +706,35 @@ const App: React.FC = () => {
         addLog('Cover image detected.', 'info');
       }
 
-      if (config.apiKey && config.baseUrl && extractedChapters.some((c) => c.classification?.category === 'ambiguous')) {
-        const aiClassifier = new AiService(config, bookSession.recordTokenUsage);
+      const runLightweightPageClassification = () => {
+        if (
+          nextConfig.apiKey &&
+          nextConfig.baseUrl &&
+          extractedChapters.some((c) => c.classification?.category === 'ambiguous')
+        ) {
+          const aiClassifier = new AiService(nextConfig, bookSession.recordTokenUsage);
+          pageClassifierRef.current
+            .classifyAmbiguousPagesAi(
+              extractedChapters,
+              (payload) => aiClassifier.classifyPageSnippet(payload),
+              (updatedCh, idx) => {
+                const current = bookSession.getChapters()[idx];
+                if (!current || current.classification?.stage === 'user_override' || current.isSystemProtected) {
+                  return;
+                }
+                bookSession.updateChapterAt(idx, updatedCh, true);
+              }
+            )
+            .catch(() => {});
+        }
+      };
+
+      if (nextConfig.smartSkip && hasConfiguredDecisionModel(nextConfig.decisionModel)) {
+        const decisionService = new DecisionModelService(nextConfig.decisionModel!);
         pageClassifierRef.current
-          .classifyAmbiguousPagesAi(
+          .classifyChaptersWithDecisionModel(
             extractedChapters,
-            (payload) => aiClassifier.classifyPageSnippet(payload),
+            decisionService,
             (updatedCh, idx) => {
               const current = bookSession.getChapters()[idx];
               if (!current || current.classification?.stage === 'user_override' || current.isSystemProtected) {
@@ -688,7 +743,14 @@ const App: React.FC = () => {
               bookSession.updateChapterAt(idx, updatedCh, true);
             }
           )
-          .catch(() => {});
+          .then(() => {
+            addLog('已完成 Decision Model 全书页面智能分类。', 'info');
+          })
+          .catch(() => {
+            runLightweightPageClassification();
+          });
+      } else {
+        runLightweightPageClassification();
       }
 
       runBookStyleClassification(
@@ -744,7 +806,7 @@ const App: React.FC = () => {
     [chapters]
   );
 
-  const qualityAuditSummary = useMemo(
+  const localQualityAuditSummary = useMemo(
     () =>
       auditBookTranslationQuality(chapters, {
         targetLanguage: 'Chinese (Simplified)',
@@ -755,6 +817,71 @@ const App: React.FC = () => {
       }),
     [chapters, config.smartSkip, glossaryEntries, ignoredAuditTerms, ignoredAuditIssueIds]
   );
+
+  const decisionAuditKey = useMemo(() => {
+    if (!hasTranslatedContent || !hasConfiguredDecisionModel(config.decisionModel)) {
+      return '';
+    }
+    const chapterSig = chapters
+      .map((ch) => `${ch.index}:${Boolean(ch.isSkippable)}:${Boolean(ch.isReference)}:${(ch.proofreadMarkdown || ch.translatedMarkdown || '').length}`)
+      .join('|');
+    return JSON.stringify({
+      chapterSig,
+      smartSkip: config.smartSkip,
+      glossaryLen: glossaryEntries.length,
+      ignoredTerms: ignoredAuditTerms,
+      ignoredIssueIds: ignoredAuditIssueIds,
+      dm: config.decisionModel
+    });
+  }, [
+    hasTranslatedContent,
+    chapters,
+    config.smartSkip,
+    config.decisionModel,
+    glossaryEntries.length,
+    ignoredAuditTerms,
+    ignoredAuditIssueIds
+  ]);
+
+  useEffect(() => {
+    if (!decisionAuditKey || !hasConfiguredDecisionModel(config.decisionModel)) {
+      setDecisionAuditState(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const decisionService = new DecisionModelService(config.decisionModel!, {
+      abortSignal: controller.signal
+    });
+    auditBookWithDecisionModel(chapters, decisionService, {
+      targetLanguage: 'Chinese (Simplified)',
+      smartSkip: config.smartSkip,
+      glossaryEntries,
+      ignoredTerms: ignoredAuditTerms,
+      ignoredIssueIds: ignoredAuditIssueIds
+    })
+      .then((summary) => {
+        if (!cancelled) {
+          setDecisionAuditState({ key: decisionAuditKey, summary });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDecisionAuditState(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [decisionAuditKey]);
+
+  const qualityAuditSummary = useMemo(() => {
+    if (decisionAuditState && decisionAuditState.key === decisionAuditKey) {
+      return decisionAuditState.summary;
+    }
+    return localQualityAuditSummary;
+  }, [decisionAuditState, decisionAuditKey, localQualityAuditSummary]);
 
   const invalidateStaleExport = () => {
     revokeDownloadUrl();

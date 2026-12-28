@@ -7,6 +7,7 @@ import {
 import { parseHtmlDocument, normalizeEpubFilePath } from '../utils/domAdapter';
 import { isChapterNonTranslatable } from '../utils/chapterUtils';
 import { getCleanElementText } from './domMutationEngine';
+import { DecisionModelService, DecisionQuestion } from './decisionModelService';
 
 export interface LightweightPagePayload {
   title: string;
@@ -242,6 +243,127 @@ export class PageClassifier {
 
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     return updatedChapters;
+  }
+
+  public async classifyChaptersWithDecisionModel(
+    chapters: Chapter[],
+    decisionService: Pick<DecisionModelService, 'decide'>,
+    onChapterUpdated?: (chapter: Chapter, index: number) => void
+  ): Promise<Chapter[]> {
+    const updatedChapters = [...chapters];
+    const targetIndices: number[] = [];
+    const lines: string[] = [];
+    const questions: Record<string, DecisionQuestion> = {};
+
+    for (let idx = 0; idx < updatedChapters.length; idx++) {
+      const ch = updatedChapters[idx];
+      if (this.isProtectedFromDecisionModel(ch)) continue;
+
+      targetIndices.push(idx);
+      const doc = parseHtmlDocument(ch.content || '');
+      const cleanText = (getCleanElementText(doc.body) || ch.markdown || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const hasMedia = /<(?:img|svg|image)\b/i.test(ch.content || '');
+      const snippet = cleanText.slice(0, 350);
+      const qid = `ch_${idx}`;
+      lines.push(
+        `[CH_${idx}] file="${ch.fileName}" title="${ch.title || ''}" chars=${cleanText.length} hasMedia=${hasMedia} isFootnoteSource=${Boolean(ch.isFootnoteSource)} snippet="${snippet}"`
+      );
+      questions[qid] = {
+        type: 'choice',
+        instructions: `Classify EPUB spine item [CH_${idx}] for a Chinese book translation pipeline.`,
+        criteria: {
+          translate:
+            'Primary book prose, introductions, prefaces, chapters, conclusions, jacket blurbs, or part titles that a Chinese reader wants translated.',
+          keep_original:
+            'Structural, reference, or media-only pages kept untranslated in the EPUB: cover/title/half-title pages, pure illustration pages, table of contents, bibliography/references, alphabetical book index, or standalone endnote/footnote definition files.',
+          skip:
+            'Legal/metadata/promotional pages omitted from the translated EPUB: copyright/CIP/imprint pages, publisher promos, or mailing-list ads.'
+        }
+      };
+    }
+
+    if (targetIndices.length === 0) return updatedChapters;
+
+    const result = await decisionService.decide({
+      input: lines.join('\n\n'),
+      questions
+    });
+
+    for (const idx of targetIndices) {
+      const ch = updatedChapters[idx];
+      if (this.isProtectedFromDecisionModel(ch)) continue;
+
+      const ans = result.answers[`ch_${idx}`];
+      if (!ans || ans.type !== 'choice') continue;
+
+      const mapped = this.mapDecisionChoiceToClassification(ch, ans.choice, ans.confidence);
+      if (!mapped) continue;
+
+      updatedChapters[idx] = this.applyClassificationToChapter(ch, mapped);
+      onChapterUpdated?.(updatedChapters[idx], idx);
+    }
+
+    return updatedChapters;
+  }
+
+  private isProtectedFromDecisionModel(chapter: Chapter): boolean {
+    if (chapter.isFootnoteSource || chapter.classification?.disposition === 'system_footnote_source') {
+      return true;
+    }
+    if (chapter.isNavDocument || chapter.classification?.disposition === 'system_toc') {
+      return true;
+    }
+    if (chapter.classification?.category === 'toc') {
+      return true;
+    }
+    if (chapter.classification?.stage === 'user_override') {
+      return true;
+    }
+    return Boolean(chapter.isSystemProtected);
+  }
+
+  private mapDecisionChoiceToClassification(
+    chapter: Chapter,
+    choice: string,
+    confidence: number
+  ): PageClassification | null {
+    const existingCategory = chapter.classification?.category;
+    if (choice === 'translate') {
+      return {
+        category: existingCategory === 'front_matter' ? 'front_matter' : 'content',
+        disposition: 'translate',
+        reason: '决策模型判定为需译正文内容',
+        stage: 'decision_model',
+        confidence
+      };
+    }
+    if (choice === 'keep_original') {
+      const category: PageCategory =
+        existingCategory === 'media_only'
+          ? 'media_only'
+          : existingCategory === 'front_matter'
+            ? 'front_matter'
+            : 'back_matter';
+      return {
+        category,
+        disposition: 'keep_original',
+        reason: '决策模型判定为结构/索引/纯图页（保留原文）',
+        stage: 'decision_model',
+        confidence
+      };
+    }
+    if (choice === 'skip') {
+      return {
+        category: 'copyright',
+        disposition: 'skip',
+        reason: '决策模型判定为版权/宣传页（跳过不导出）',
+        stage: 'decision_model',
+        confidence
+      };
+    }
+    return null;
   }
 
   public buildLightweightPayload(chapter: Chapter): LightweightPagePayload {

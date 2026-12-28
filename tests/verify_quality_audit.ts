@@ -3,8 +3,11 @@ import { Chapter, AppConfig } from '../types';
 import { parseTranslationXmlResponse } from '../services/geminiService';
 import {
   auditBookTranslationQuality,
+  auditBookWithDecisionModel,
+  extractMixedLanguageAuditCandidates,
   stripLeakedProtocolTags
 } from '../services/translationQualityAudit';
+import { DecisionBatchRequest, DecisionBatchResult } from '../services/decisionModelService';
 import { BookTranslationSession } from '../services/bookTranslationSession';
 import { InMemorySessionStore } from '../services/persistenceService';
 import { OpenAiTransportPort } from '../services/openAiTransport';
@@ -263,6 +266,158 @@ async function runTests() {
       targetLanguage: 'Chinese (Simplified)'
     });
     assert.equal(finalAudit.totalIssues, 0, 'all audit issues should be resolved after clean + retranslate');
+  }
+
+  {
+    const candidateChapters: Chapter[] = [
+      {
+        id: 'cand-1',
+        index: 0,
+        fileName: 'cand-1.xhtml',
+        title: 'Mixed Funnel',
+        content: '<p>dummy</p>',
+        markdown: [
+          'Pure Chinese source.',
+          'Check link and footnote.',
+          'The doctor said Disagree immediately.',
+          'This state is called hikikomori in Japan.',
+          'Korean term and Russian term.',
+          'Project paused because nobody wanted to take responsibility for it.',
+          'Scott Adams used iPhone to view hikikomori notes.',
+          'We discuss serendipity daily.'
+        ].join('\n\n'),
+        translatedMarkdown: [
+          '这是一个完全正常的纯中文段落，没有任何外文字符。',
+          '请访问 https://example.com/report 或联系 test@example.com 并查看 <em>注释</em>__FN_REF_0-1__&nbsp;。',
+          '当我向主治医生提出这个方案时，他直接表示 Disagree，并要求我们重新评估风险。',
+          '这种被称为ひきこもり的长期退缩状态，常常在高中阶段就已经显露出早期征兆。',
+          '这段话混入了韩文 은둔형 以及俄文 изоляция 的未译词汇。',
+          '这个项目最终被搁置了整整三年，because nobody wanted to take responsibility for it.',
+          '在 Scott Adams 使用 iPhone 查看 <i>hikikomori</i> 概念研究时，数据保持正常。',
+          '我们在日常工作中讨论 serendipity 的作用。'
+        ].join('\n\n')
+      }
+    ];
+
+    const candidates = extractMixedLanguageAuditCandidates(candidateChapters, {
+      targetLanguage: 'Chinese (Simplified)',
+      ignoredTerms: ['serendipity']
+    });
+
+    assert.equal(candidates.length, 5);
+    assert.deepEqual(
+      candidates.map((c) => c.paragraphIndex),
+      [2, 3, 4, 5, 6]
+    );
+    assert.ok(candidates[0].matchedTerms.includes('Disagree'));
+    assert.ok(candidates[1].matchedTerms.includes('ひきこもり'));
+    assert.ok(candidates[2].matchedTerms.includes('은둔형'));
+    assert.ok(candidates[2].matchedTerms.includes('изоляция'));
+    assert.equal(candidates[3].kind, 'untranslated_segment');
+
+    const auditChapters: Chapter[] = [
+      {
+        id: 'dm-audit-1',
+        index: 0,
+        fileName: 'dm-audit-1.xhtml',
+        title: 'Audit Funnel Chapter',
+        content: '<p>dummy</p>',
+        markdown: [
+          'Tag leak line.',
+          'Corrupted line.',
+          'Clean Chinese line.',
+          'Doctor said Disagree.',
+          'State called hikikomori.',
+          'Scott Adams used iPhone for hikikomori.'
+        ].join('\n\n'),
+        translatedMarkdown: [
+          '这一段纯中文后面带了残留标签 [/translation]',
+          '这一段有乱码字符 \uFFFD 需要修复。',
+          '这一段是纯中文正常译文，绝不应该触发决策模型请求。',
+          '当我向主治医生提出这个方案时，他直接表示 Disagree，并要求我们重新评估风险。',
+          '这种被称为ひきこもり的长期退缩状态，常常在高中阶段就已经显露出早期征兆。',
+          '在 Scott Adams 使用 iPhone 查看 <i>hikikomori</i> 概念研究时，数据保持正常。'
+        ].join('\n\n')
+      }
+    ];
+
+    const capturedBatches: DecisionBatchRequest[] = [];
+    const mockDecisionService = {
+      async decide(req: DecisionBatchRequest): Promise<DecisionBatchResult> {
+        capturedBatches.push(req);
+        const answers: DecisionBatchResult['answers'] = {};
+        for (const [qid] of Object.entries(req.questions)) {
+          const blockMatch = req.input.match(new RegExp(`\\[${qid}\\][^\\n]*\\n([^\\n]+)`));
+          const text = blockMatch?.[1] || '';
+          if (text.includes('Disagree')) {
+            answers[qid] = { type: 'noul', noul: 0.92, confidence: 0.92 };
+          } else if (text.includes('ひきこもり')) {
+            answers[qid] = { type: 'noul', noul: 0.95, confidence: 0.95 };
+          } else {
+            answers[qid] = { type: 'noul', noul: 0.08, confidence: 0.92 };
+          }
+        }
+        return {
+          answers,
+          usage: { totalInputTokens: 90, totalOutputTokens: 0, totalTokens: 90 },
+          batchCount: 1
+        };
+      }
+    };
+
+    const dmSummary = await auditBookWithDecisionModel(auditChapters, mockDecisionService, {
+      targetLanguage: 'Chinese (Simplified)'
+    });
+
+    assert.equal(capturedBatches.length, 1);
+    assert.equal(Object.keys(capturedBatches[0].questions).length, 3);
+    assert.equal(capturedBatches[0].input.includes('纯中文正常译文'), false);
+    assert.equal(dmSummary.decisionModelUsed, true);
+    assert.equal(dmSummary.totalIssues, 4);
+    assert.equal(dmSummary.protocolLeakCount, 1);
+    assert.equal(dmSummary.corruptedCharCount, 1);
+    assert.equal(dmSummary.mixedInlineCount, 2);
+    assert.equal(dmSummary.clearedIssues?.length, 1);
+    assert.equal(dmSummary.clearedIssues?.[0].decisionScore, 0.08);
+    assert.equal(dmSummary.clearedIssues?.[0].decisionReason, '决策模型判定为合理保留或专名');
+
+    const disagreeIssue = dmSummary.issues.find((i) => i.paragraphIndex === 3);
+    assert.ok(disagreeIssue);
+    assert.equal(disagreeIssue.decisionScore, 0.92);
+    assert.equal(disagreeIssue.decisionConfidence, 0.92);
+
+    const kanaIssue = dmSummary.issues.find((i) => i.paragraphIndex === 4);
+    assert.ok(kanaIssue);
+    assert.equal(kanaIssue.decisionScore, 0.95);
+
+    const unconfiguredSummary = await auditBookWithDecisionModel(auditChapters, null, {
+      targetLanguage: 'Chinese (Simplified)'
+    });
+    assert.equal(unconfiguredSummary.decisionModelUsed, false);
+    assert.deepEqual(unconfiguredSummary.clearedIssues, []);
+    assert.equal(unconfiguredSummary.protocolLeakCount, 1);
+    assert.equal(unconfiguredSummary.corruptedCharCount, 1);
+
+    const sessionStore = new InMemorySessionStore();
+    const dmSession = new BookTranslationSession({
+      store: sessionStore,
+      config: DEFAULT_CFG
+    });
+    await dmSession.hydrateBook({
+      fileName: 'dm-audit.epub',
+      chapters: auditChapters,
+      images: {},
+      opfPath: 'content.opf',
+      opfDir: '',
+      cssFiles: [],
+      cssContents: []
+    });
+    const sessionAuditRes = await dmSession.auditQuality({
+      decisionService: mockDecisionService
+    });
+    assert.equal(sessionAuditRes.decisionModelUsed, true);
+    assert.equal(sessionAuditRes.totalIssues, 4);
+    assert.equal(sessionAuditRes.clearedIssues?.length, 1);
   }
 
   console.log('verify_quality_audit: all assertions passed');
