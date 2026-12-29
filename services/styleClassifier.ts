@@ -573,7 +573,10 @@ export function deriveLocalStyleRoles(candidates: BookStyleCandidate[]): BookSty
     }
 
     const isExplicitHeadingCls =
-      /\b(part-title|fm-title|bm-title|book-title|halftitle|half-title|chap-title|chapter-title|sec\d*-title|title[12]|h[1-6]|cn|ct)\b/i.test(
+      /\b(?:part-title|fm-title|bm-title|book-title|halftitle|half-title|chap-title|chapter-title|sec\d*-title|section-title|chapter-head|section-head|sub-?head|heading|title[12]|h[1-6]|cn|ct)\b/i.test(
+        cls
+      ) ||
+      /^(?:part|fm|bm|book|half|chap|chapter|sec\d*|section|appendix|foreword|box|sidebar)[-_]?(?:title|head|heading|subhead|subtitle|number)[a-z0-9]*$/i.test(
         cls
       );
     if (

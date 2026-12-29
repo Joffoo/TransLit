@@ -450,6 +450,40 @@ function runTests() {
 
   console.log('  [OK] Hanging leading-marker guard (census, AI prompt/parse, local, mono & bilingual DOM) passed');
   console.log('  [OK] Pure Heti CSS & DOM Mutation with BookStyleRoleMap passed');
+
+  const camelCss = `
+    .chapterHeadA { font-weight: bold; text-align: center; font-size: medium; margin-top: 4%; margin-bottom: 2%; text-indent: 0; }
+    .para { text-indent: 1.5em; }
+  `;
+  const camelHtml = `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p class="chapterHeadA"><span class="bold">Representativeness</span></p>
+  <p class="chapterHeadA"><span class="bold">Availability</span></p>
+  <p class="para">Ordinary body paragraph with enough text to represent narrative prose.</p>
+</body></html>`;
+  const camelCandidates = buildBookStyleCensus([camelHtml], [camelCss], 60);
+  const camelLocalRoles = deriveLocalStyleRoles(camelCandidates);
+  assert.equal(
+    camelLocalRoles.chapterHeadA,
+    undefined,
+    'CamelCase heading .chapterHeadA with consecutive run must not be misclassified as quote or callout'
+  );
+  const camelMutated = engine.mutateDomInPlace(
+    camelHtml,
+    ['代表性', '可得性', '普通的叙事正文段落。'].join('\n\n'),
+    {
+      cssProfiles: parseEpubCssProfiles([camelCss]),
+      bookStyleRoles: camelLocalRoles
+    }
+  );
+  const camelDoc = parseHtmlDocument(camelMutated);
+  assert.equal(
+    camelDoc.querySelector('p.chapterHeadA')?.getAttribute('data-translit-role'),
+    'h2',
+    'Local fallback for .chapterHeadA must resolve to h2, not quote-line'
+  );
+  console.log('  [OK] CamelCase heading local-fallback exemption passed');
+
   console.log('ALL STYLE CLASSIFIER TESTS PASSED!');
 }
 

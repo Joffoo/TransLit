@@ -1577,6 +1577,407 @@ async function runSlice10WireProtocolTests() {
   console.log('✓ Slice 10 (Footnote Wire Protocol Encapsulation) passed!');
 }
 
+async function runSlice11InlineCitationAndGuardTests() {
+  console.log('--- Running Slice 11: Inline Citation IDs, Heading Anchors, Drain Guards & Hashless Single-Note Files ---');
+
+  const resolver = new FootnoteResolver();
+
+  const appendixRes = resolver.resolveAll(
+    {
+      'Text/appendix_a.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Appendix A</title></head>
+<body>
+  <h2 class="chapterNumber"><a id="bm02">Appendix A</a><span class="footnoteRef"><a href="footnote_a.xhtml#footnote_a"><sup>*</sup></a></span></h2>
+  <p class="para">People judge by similarity.<span class="xrefInternal" id="en_01"><a href="dm02.xhtml#en01"><sup>1</sup></a></span> This leads to bias.</p>
+  <p class="para">Odds ratio should be (.7/.3)<sup>2</sup> in theory.<span class="xrefInternal" id="en_02"><a href="dm02.xhtml#en02"><sup>2</sup></a></span></p>
+</body>
+</html>`,
+      'Text/dm02.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Notes</title></head>
+<body>
+  <div class="endnotes">
+    <h2 class="chapterTitle1"><a href="con01.xhtml" id="dm02"><span class="bold">Notes</span></a></h2>
+    <p class="endnote"><span class="endnoteNumber" id="en01"><a href="appendix_a.xhtml#en_01">1.</a></span> <span class="endnotePara">Kahneman and Tversky, 1973.</span></p>
+    <p class="endnote"><span class="endnoteNumber" id="en02"><a href="appendix_a.xhtml#en_02">2.</a></span> <span class="endnotePara">Ibid.</span></p>
+  </div>
+</body>
+</html>`,
+      'Text/footnote_a.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Footnote</title></head>
+<body>
+  <p class="footnote" id="footnote_a"><span class="footnotePara"><a href="appendix_a.xhtml"><sup>*</sup></a>Originally published in 1974.</span></p>
+</body>
+</html>`
+    },
+    ['Text/appendix_a.xhtml', 'Text/dm02.xhtml', 'Text/footnote_a.xhtml']
+  );
+
+  assert.equal(
+    appendixRes.topology.has('Text/appendix_a.xhtml#en_01'),
+    false,
+    'In-body inline citation span#en_01 must not enter topology as a footnote definition'
+  );
+  assert.equal(
+    appendixRes.topology.has('Text/appendix_a.xhtml#en_02'),
+    false,
+    'In-body inline citation span#en_02 must not enter topology as a footnote definition'
+  );
+  assert.equal(
+    appendixRes.topology.has('Text/dm02.xhtml#dm02'),
+    false,
+    'Heading anchor a#dm02 inside h2 must not enter topology as a footnote definition'
+  );
+
+  const appendixCh = appendixRes.chapters['Text/appendix_a.xhtml'];
+  assert.equal(
+    Object.keys(appendixCh.internalizedFootnotes).length,
+    3,
+    'Appendix A should internalize 1 title footnote plus 2 body endnotes'
+  );
+  assert.equal(
+    (appendixCh.html.match(/epub:type="noteref"/g) || []).length,
+    3,
+    'Appendix A HTML should contain 3 epub:type="noteref" anchors'
+  );
+  assert.ok(
+    !appendixCh.html.includes('dm02.xhtml#en01') && !appendixCh.html.includes('dm02.xhtml#en02'),
+    'Appendix A HTML should rewrite all dm02.xhtml endnote links'
+  );
+  assert.ok(
+    appendixCh.html.includes('(.7/.3)<sup>2</sup>'),
+    'Mathematical superscript (.7/.3)<sup>2</sup> must be preserved intact'
+  );
+  assert.equal(
+    appendixRes.footnoteSourceFiles.has('Text/dm02.xhtml'),
+    true,
+    'Text/dm02.xhtml should be marked as a standalone footnote source file'
+  );
+  assert.equal(
+    appendixRes.footnoteSourceFiles.has('Text/footnote_a.xhtml'),
+    true,
+    'Text/footnote_a.xhtml should be marked as a standalone footnote source file'
+  );
+
+  const partialGuardRes = resolver.resolveAll(
+    {
+      'Text/ch1.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p>Only one note cited here.<a href="partial_notes.xhtml#en01"><sup>1</sup></a></p>
+</body></html>`,
+      'Text/partial_notes.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <h1>Notes</h1>
+  <p id="en01"><a href="ch1.xhtml">1.</a> Cited note.</p>
+  <p id="en02">2. Uncited note two.</p>
+  <p id="en03">3. Uncited note three.</p>
+  <p id="en04">4. Uncited note four.</p>
+</body></html>`
+    },
+    ['Text/ch1.xhtml', 'Text/partial_notes.xhtml']
+  );
+  assert.equal(
+    partialGuardRes.footnoteSourceFiles.has('Text/partial_notes.xhtml'),
+    false,
+    'Notes file with < 50% internalized notes must not be drained to ZeroOffsetPlaceholder'
+  );
+  assert.equal(
+    partialGuardRes.zeroOffsetPlaceholders['Text/partial_notes.xhtml'],
+    undefined,
+    'Partial notes file must not produce a ZeroOffsetPlaceholder'
+  );
+
+  const zeroInternalizedRes = resolver.resolveAll(
+    {
+      'Text/ch1.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Body without citations.</p></body></html>`,
+      'Text/non_spine.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p>Cited only outside spine<a href="uninternalized_notes.xhtml#en01">1</a> and <a href="uninternalized_notes.xhtml#en02">2</a>.</p>
+</body></html>`,
+      'Text/uninternalized_notes.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <h1>Notes</h1>
+  <p id="en01"><a href="non_spine.xhtml">1.</a> First note.</p>
+  <p id="en02"><a href="non_spine.xhtml">2.</a> Second note.</p>
+</body></html>`
+    },
+    ['Text/ch1.xhtml', 'Text/uninternalized_notes.xhtml']
+  );
+  assert.equal(
+    zeroInternalizedRes.footnoteSourceFiles.has('Text/uninternalized_notes.xhtml'),
+    false,
+    'Notes file with 0 internalized notes across spine chapters must never be drained'
+  );
+
+  const hashlessRes = resolver.resolveAll(
+    {
+      'Text/ch5.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p>The answer is at the bottom.<span class="footnoteRef"><a href="footnote1.xhtml" id="footnote1"><sup>*</sup></a></span></p>
+  <p>See also <a href="ch6.xhtml">Chapter 6</a> and <a href="notes_multi.xhtml">Notes</a>.</p>
+</body></html>`,
+      'Text/footnote1.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p class="footnote" id="footnote1"><span class="footnotePara"><a href="ch5.xhtml#footnote1"><sup>*</sup></a>5, 47.</span></p>
+</body></html>`,
+      'Text/notes_multi.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p id="fn1">Note 1</p>
+  <p id="fn2">Note 2</p>
+</body></html>`,
+      'Text/ch6.xhtml': `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body>
+  <p id="fn1">Normal chapter paragraph</p>
+</body></html>`
+    },
+    ['Text/ch5.xhtml', 'Text/ch6.xhtml', 'Text/notes_multi.xhtml', 'Text/footnote1.xhtml']
+  );
+
+  assert.equal(
+    hashlessRes.topology.has('Text/ch5.xhtml#footnote1'),
+    false,
+    'Inline footnoteRef anchor a#footnote1 inside chapter must not enter topology'
+  );
+  const ch5Footnotes = Object.values(hashlessRes.chapters['Text/ch5.xhtml'].internalizedFootnotes);
+  assert.equal(
+    ch5Footnotes.length,
+    1,
+    'Hashless link to dedicated single-note file Text/footnote1.xhtml must be internalized'
+  );
+  assert.equal(ch5Footnotes[0].plainText, '5, 47.');
+  assert.equal(ch5Footnotes[0].sourceFile, 'Text/footnote1.xhtml');
+  assert.ok(
+    hashlessRes.chapters['Text/ch5.xhtml'].html.includes('<a href="ch6.xhtml">Chapter 6</a>') &&
+      hashlessRes.chapters['Text/ch5.xhtml'].html.includes('<a href="notes_multi.xhtml">Notes</a>'),
+    'Ordinary hashless links to chapters or multi-note files must remain untouched'
+  );
+  assert.equal(
+    hashlessRes.footnoteSourceFiles.has('Text/footnote1.xhtml'),
+    true,
+    'Single-note file Text/footnote1.xhtml must be marked as footnote source'
+  );
+  assert.equal(hashlessRes.footnoteSourceFiles.has('Text/notes_multi.xhtml'), false);
+  assert.equal(hashlessRes.footnoteSourceFiles.has('Text/ch6.xhtml'), false);
+
+  console.log('✓ Slice 11 passed!');
+}
+
+async function runSlice12InlineEndnoteE2ETests() {
+  console.log('--- Running Slice 12: Seam 2 E2E Inline Endnotes & Hashless Single-Note Packaging ---');
+
+  const inputZip = new JSZip();
+  inputZip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  inputZip.file(
+    'META-INF/container.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+  );
+  inputZip.file(
+    'OEBPS/content.opf',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Thinking Sample</dc:title>
+    <dc:language>en</dc:language>
+    <dc:identifier id="BookId">urn:uuid:11111111-2222-3333-4444-555555555555</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="css" href="styles.css" media-type="text/css"/>
+    <item id="ch05" href="ch05.xhtml" media-type="application/xhtml+xml"/>
+    <item id="bm02" href="bm02.xhtml" media-type="application/xhtml+xml"/>
+    <item id="dm02" href="dm02.xhtml" media-type="application/xhtml+xml"/>
+    <item id="footnote1" href="footnote1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="footnote7" href="footnote7.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch05"/>
+    <itemref idref="bm02"/>
+    <itemref idref="dm02"/>
+    <itemref idref="footnote1"/>
+    <itemref idref="footnote7"/>
+  </spine>
+</package>`
+  );
+  inputZip.file(
+    'OEBPS/toc.ncx',
+    `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="n1" playOrder="1"><navLabel><text>Chapter 5</text></navLabel><content src="ch05.xhtml"/></navPoint>
+    <navPoint id="n2" playOrder="2"><navLabel><text>Appendix A</text></navLabel><content src="bm02.xhtml"/></navPoint>
+    <navPoint id="n3" playOrder="3"><navLabel><text>Notes</text></navLabel><content src="dm02.xhtml"/></navPoint>
+  </navMap>
+</ncx>`
+  );
+  inputZip.file('OEBPS/styles.css', 'body { font-family: serif; }');
+  inputZip.file(
+    'OEBPS/ch05.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Chapter 5</title></head>
+<body>
+  <h2>Chapter 5</h2>
+  <p class="para">The answer is at the bottom.<span class="footnoteRef"><a href="footnote1.xhtml" id="footnote1"><sup>*</sup></a></span> Students stayed attentive.</p>
+</body>
+</html>`
+  );
+  inputZip.file(
+    'OEBPS/bm02.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Appendix A</title></head>
+<body>
+  <h2 class="chapterNumber"><a id="bm02">Appendix A</a><span class="footnoteRef"><a href="footnote7.xhtml#footnote7"><sup>*</sup></a></span></h2>
+  <p class="para">People judge by similarity.<span class="xrefInternal" id="en_01"><a href="dm02.xhtml#en01"><sup>1</sup></a></span> This leads to bias.</p>
+  <p class="para">Odds ratio should be (.7/.3)<sup>2</sup> in theory.<span class="xrefInternal" id="en_02"><a href="dm02.xhtml#en02"><sup>2</sup></a></span></p>
+</body>
+</html>`
+  );
+  inputZip.file(
+    'OEBPS/dm02.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Notes</title></head>
+<body>
+  <div class="endnotes">
+    <h2 class="chapterTitle1"><a id="dm02"><span class="bold">Notes</span></a></h2>
+    <p class="endnote"><span class="endnoteNumber" id="en01"><a href="bm02.xhtml#en_01">1.</a></span> <span class="endnotePara">D. Kahneman and A. Tversky, 1973.</span></p>
+    <p class="endnote"><span class="endnoteNumber" id="en02"><a href="bm02.xhtml#en_02">2.</a></span> <span class="endnotePara">Ibid.</span></p>
+  </div>
+</body>
+</html>`
+  );
+  inputZip.file(
+    'OEBPS/footnote1.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Footnote 1</title></head>
+<body>
+  <p class="footnote" id="footnote1"><span class="footnotePara"><a href="ch05.xhtml#footnote1"><sup>*</sup></a>5, 47.</span></p>
+</body>
+</html>`
+  );
+  inputZip.file(
+    'OEBPS/footnote7.xhtml',
+    `<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Footnote 7</title></head>
+<body>
+  <p class="footnote" id="footnote7"><span class="footnotePara"><a href="bm02.xhtml"><sup>*</sup></a>Originally published in Science, 1974.</span></p>
+</body>
+</html>`
+  );
+
+  const epubArrayBuffer = await inputZip.generateAsync({ type: 'arraybuffer' });
+  const epubService = new EpubService();
+  const parsed = await epubService.parseEpub(epubArrayBuffer as any);
+
+  const ch05 = parsed.chapters.find((c) => c.fileName === 'ch05.xhtml')!;
+  const bm02 = parsed.chapters.find((c) => c.fileName === 'bm02.xhtml')!;
+  const dm02 = parsed.chapters.find((c) => c.fileName === 'dm02.xhtml')!;
+  const fn1 = parsed.chapters.find((c) => c.fileName === 'footnote1.xhtml')!;
+  const fn7 = parsed.chapters.find((c) => c.fileName === 'footnote7.xhtml')!;
+
+  assert.equal(Object.keys(ch05.internalizedFootnotes || {}).length, 1);
+  assert.equal(Object.keys(bm02.internalizedFootnotes || {}).length, 3);
+  assert.equal(dm02.isFootnoteSource, true);
+  assert.equal(fn1.isFootnoteSource, true);
+  assert.equal(fn7.isFootnoteSource, true);
+
+  const engine = new DomMutationEngine();
+  const bm02Payload = engine.extractTranslatablePayload(bm02.content, bm02.internalizedFootnotes || {});
+  const bm02Slots = bm02Payload.payloadText.match(/__FN_REF_[^_]+__/g) || [];
+  assert.equal(bm02Slots.length, 3, 'bm02 extractTranslatablePayload must emit 3 __FN_REF__ slots');
+  assert.ok(
+    bm02Payload.payloadText.includes('<sup>2</sup>'),
+    'bm02 extractTranslatablePayload must preserve math superscript <sup>2</sup>'
+  );
+
+  const ch05Payload = engine.extractTranslatablePayload(ch05.content, ch05.internalizedFootnotes || {});
+  const ch05Slots = ch05Payload.payloadText.match(/__FN_REF_[^_]+__/g) || [];
+  assert.equal(ch05Slots.length, 1, 'ch05 extractTranslatablePayload must emit 1 __FN_REF__ slot');
+
+  const pool = new FootnotePool();
+  const mockTranslate = async (payload: string): Promise<string> => {
+    return payload
+      .replace(/Chapter 5/g, '第 5 章')
+      .replace(/The answer is at the bottom\./g, '答案就在页脚处。')
+      .replace(/Students stayed attentive\./g, '学生们依然很专注。')
+      .replace(/Appendix A/g, '附录 A')
+      .replace(/People judge by similarity\./g, '人们依据相似性作出判断。')
+      .replace(/This leads to bias\./g, '这会导致偏差。')
+      .replace(/Odds ratio should be \(.7\/.3\)/g, '优势比应为 (.7/.3)')
+      .replace(/in theory\./g, '在理论上。')
+      .replace(/5, 47\./g, '5，47。')
+      .replace(/Originally published in Science, 1974\./g, '原载于《科学》，1974 年。')
+      .replace(/D\. Kahneman and A\. Tversky, 1973\./g, '卡尼曼与特沃斯基，1973。')
+      .replace(/Ibid\./g, '同上。');
+  };
+
+  for (const ch of [ch05, bm02]) {
+    const res = await pool.translateChapterWithPool(
+      ch.content,
+      ch.internalizedFootnotes || {},
+      mockTranslate
+    );
+    ch.translatedMarkdown = res.slottedTranslatedMarkdown;
+    ch.proofreadMarkdown = res.slottedTranslatedMarkdown;
+    ch.translatedFootnotes = res.translatedFootnotes;
+  }
+
+  const reloadedZip = await new JSZip().loadAsync(epubArrayBuffer);
+  const outputBlob = await epubService.generateEpub(
+    parsed.chapters,
+    reloadedZip,
+    parsed.opfPath,
+    parsed.opfDir,
+    parsed.cssFiles,
+    'Thinking Sample',
+    'Chinese (Simplified)'
+  );
+  const outZip = await new JSZip().loadAsync(await outputBlob.arrayBuffer());
+
+  const outBm02 = await outZip.file('OEBPS/bm02.xhtml')!.async('string');
+  const outBm02Doc = parseHtmlDocument(outBm02);
+  const bm02Noterefs = Array.from(outBm02Doc.querySelectorAll('a.noteref')).filter(
+    (a) => a.getAttribute('epub:type') === 'noteref'
+  );
+  const bm02Asides = outBm02Doc.querySelectorAll('aside.footnote-popup');
+  assert.equal(bm02Noterefs.length, 3, 'Exported bm02 must have 3 epub:type="noteref" anchors');
+  assert.equal(bm02Asides.length, 3, 'Exported bm02 must have 3 aside.footnote-popup elements');
+  assert.ok(outBm02.includes('原载于《科学》，1974 年。'));
+  assert.ok(outBm02.includes('卡尼曼与特沃斯基，1973。'));
+  assert.ok(outBm02.includes('同上。'));
+
+  const outCh05 = await outZip.file('OEBPS/ch05.xhtml')!.async('string');
+  const outCh05Doc = parseHtmlDocument(outCh05);
+  const ch05Noterefs = Array.from(outCh05Doc.querySelectorAll('a.noteref')).filter(
+    (a) => a.getAttribute('epub:type') === 'noteref'
+  );
+  assert.equal(ch05Noterefs.length, 1);
+  assert.equal(outCh05Doc.querySelectorAll('aside.footnote-popup').length, 1);
+  assert.ok(outCh05.includes('5，47。'));
+  assert.ok(!outCh05.includes('id="footnote1"'), 'Exported ch05 must not leave stray id="footnote1"');
+
+  for (const sourcePath of ['OEBPS/dm02.xhtml', 'OEBPS/footnote1.xhtml', 'OEBPS/footnote7.xhtml']) {
+    const outSource = await outZip.file(sourcePath)!.async('string');
+    assert.ok(
+      outSource.includes('data-zero-offset="true"'),
+      `${sourcePath} must be written as a 0-Offset placeholder`
+    );
+  }
+
+  console.log('✓ Slice 12 (Seam 2 E2E Inline Endnotes & Hashless Single-Note Packaging) passed!');
+}
+
 async function main() {
   await runSlice1Tests();
   await runSlice2Tests();
@@ -1587,6 +1988,8 @@ async function main() {
   await runSlice8LeakStripAndEncodingTests();
   await runSlice9MultiAnchorAndHiddenTagTests();
   await runSlice10WireProtocolTests();
+  await runSlice11InlineCitationAndGuardTests();
+  await runSlice12InlineEndnoteE2ETests();
   console.log('\n[PASS] ALL_PIPELINE_VERIFICATIONS_SUCCESSFUL');
 }
 

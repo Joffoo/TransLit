@@ -25,6 +25,10 @@ const FOOTNOTE_CONTAINER_ATTR_PATTERN = /(?:^|[\s_-])(fn|footnote|footnotes|endn
 const FOOTNOTE_ID_PREFIX_PATTERN = /^(fn|footnote|endnote|rearnote|note|en|nt|ftn)[-_:]?(\d+|(?=[mdclxvi])m*(c[md]|d?c*)(x[cl]|l?x*)(i[xv]|v?i*))[a-z]?$/i;
 const PURE_STRUCTURAL_ID_PATTERN = /^(page|pg|fig|img|tbl|table|idx|index|ind|desc|longdesc|det|chap|chapter|sec|section|part|hd|heading|toc|nav|cover)[-_:]?\d*$/i;
 const BACKLINK_ID_PATTERN = /(backlink|backref|fnref|noteref|_rnt|rnt-)/i;
+const NOTEREF_ATTR_PATTERN = /\b(noteref|doc-noteref|footnote[-_]?ref|endnote[-_]?ref|fn[-_]?ref|pagebreak|doc-pagebreak)\b/i;
+const EXPLICIT_NOTEREF_ATTR_PATTERN = /\b(noteref|doc-noteref|footnote[-_]?ref|endnote[-_]?ref|fn[-_]?ref)\b/i;
+const BLOCK_FOOTNOTE_CONTAINER_TAGS = new Set(['DIV', 'SECTION', 'OL', 'UL', 'DL', 'ASIDE', 'P', 'LI', 'DD']);
+const LEADING_ANCHOR_PREFIX_PATTERN = /^(?:[\[\(（【〔*†‡§※]+|(?:note|footnote|endnote|注|註)\s*|\d+[.．:：、]?)$/i;
 const FOOTNOTE_FILE_PATTERN = /(?:^|\/|[a-z0-9_-]*[_-])(notes?|endnotes?|footnotes?|_?fn\d*)(?:[_-]split[_-]\d+|[-_]?\d*)\.(xhtml|html|xml|htm)$/i;
 const HEADING_OR_SEPARATOR_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HR', 'NAV', 'SECTION']);
 const STRUCTURAL_CONTAINER_TAGS = new Set([
@@ -71,6 +75,8 @@ export class FootnoteResolver {
       docCache
     );
 
+    const singleNoteFiles = this.buildSingleNoteFilesMap(topology);
+
     const chapters: Record<string, ChapterFootnoteResolution> = {};
     orderedFileNames.forEach((fileName, chIndex) => {
       const rawHtml = normalizedFiles[fileName];
@@ -79,7 +85,8 @@ export class FootnoteResolver {
         fileName,
         chIndex,
         topology,
-        docCache.get(fileName)
+        docCache.get(fileName),
+        singleNoteFiles
       );
       chapters[fileName] = {
         ...resolved,
@@ -91,7 +98,7 @@ export class FootnoteResolver {
       normalizedFiles,
       topology,
       extractedElementsByFile,
-      incomingLinkTargets,
+      chapters,
       docCache
     );
 
@@ -178,16 +185,99 @@ export class FootnoteResolver {
     return FOOTNOTE_ID_PREFIX_PATTERN.test(id);
   }
 
+  private hasInlineNoterefContext(el: Element, stopAtBlock?: Element): boolean {
+    let curr: Element | null = el;
+    while (
+      curr &&
+      curr !== stopAtBlock &&
+      curr.tagName !== 'BODY' &&
+      (curr === el || INLINE_WRAPPER_TAGS.has(curr.tagName))
+    ) {
+      const attrs = [
+        curr.getAttribute('role') || '',
+        curr.getAttribute('epub:type') || '',
+        curr.getAttribute('class') || ''
+      ].join(' ');
+      if (EXPLICIT_NOTEREF_ATTR_PATTERN.test(attrs)) {
+        return true;
+      }
+      curr = curr.parentElement;
+    }
+    return false;
+  }
+
+  private hasNoterefOrPagebreakWrapper(el: Element, block: Element): boolean {
+    let curr: Element | null = el;
+    while (curr && curr !== block && curr.tagName !== 'BODY') {
+      const attrs = [
+        curr.getAttribute('role') || '',
+        curr.getAttribute('epub:type') || '',
+        curr.getAttribute('class') || ''
+      ].join(' ');
+      if (NOTEREF_ATTR_PATTERN.test(attrs)) {
+        return true;
+      }
+      curr = curr.parentElement;
+    }
+    return false;
+  }
+
+  private isInsideBlockFootnoteContainer(el: Element): boolean {
+    let parent = el.parentElement;
+    while (parent && parent.tagName !== 'BODY') {
+      if (BLOCK_FOOTNOTE_CONTAINER_TAGS.has(parent.tagName)) {
+        const candidates = [
+          parent.getAttribute('epub:type') || '',
+          parent.getAttribute('role') || '',
+          parent.getAttribute('class') || '',
+          parent.getAttribute('id') || ''
+        ];
+        for (const attr of candidates) {
+          if (!attr || NOTEREF_ATTR_PATTERN.test(attr)) continue;
+          if (FOOTNOTE_CONTAINER_ATTR_PATTERN.test(attr)) {
+            return true;
+          }
+        }
+      }
+      parent = parent.parentElement;
+    }
+    return false;
+  }
+
+  private isBlockLeadingInlineAnchor(block: Element, target: Element): boolean {
+    let precedingText = '';
+    let found = false;
+    const walk = (node: Node): void => {
+      if (found) return;
+      if (node === target) {
+        found = true;
+        return;
+      }
+      if (node.nodeType === 3) {
+        precedingText += node.textContent || '';
+        return;
+      }
+      const children = node.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        walk(children[i]);
+        if (found) return;
+      }
+    };
+    walk(block);
+    const trimmed = precedingText.replace(/\s+/g, ' ').trim();
+    return trimmed.length === 0 || LEADING_ANCHOR_PREFIX_PATTERN.test(trimmed);
+  }
+
   private isLikelyCitationLink(link: Element): boolean {
     const role = link.getAttribute('role') || link.getAttribute('epub:type') || '';
     const cls = link.getAttribute('class') || '';
     if (/backlink|backref|doc-backlink|indref|\brearnote\b/i.test(`${role} ${cls}`)) {
       return false;
     }
-    if (link.closest('[epub\\:type~="endnotes"], [epub\\:type~="footnotes"], [epub\\:type~="footnote"], [epub\\:type~="rearnote"], [role="doc-endnotes"], [role="doc-footnote"]')) {
+    if (this.isInsideBlockFootnoteContainer(link)) {
       return false;
     }
-    if (/\b(noteref|doc-noteref|footnote-ref|fnref)\b/i.test(`${role} ${cls}`)) {
+    if (this.hasInlineNoterefContext(link)) {
       return true;
     }
     const text = (link.textContent || '').replace(/\s+/g, ' ').trim();
@@ -417,7 +507,19 @@ export class FootnoteResolver {
     }
 
     const block = this.resolveFootnoteStartBlock(el);
-    if (STRUCTURAL_CONTAINER_TAGS.has(block.tagName) || INLINE_WRAPPER_TAGS.has(block.tagName)) {
+    if (
+      HEADING_OR_SEPARATOR_TAGS.has(block.tagName) ||
+      STRUCTURAL_CONTAINER_TAGS.has(block.tagName) ||
+      INLINE_WRAPPER_TAGS.has(block.tagName)
+    ) {
+      return false;
+    }
+
+    if (this.hasNoterefOrPagebreakWrapper(el, block)) {
+      return false;
+    }
+
+    if (INLINE_WRAPPER_TAGS.has(el.tagName) && !this.isBlockLeadingInlineAnchor(block, el)) {
       return false;
     }
 
@@ -664,12 +766,80 @@ export class FootnoteResolver {
     return { text, html };
   }
 
+  private buildSingleNoteFilesMap(topology: Map<string, FootnoteNode>): Map<string, FootnoteNode> {
+    const nodesByFile = new Map<string, Set<FootnoteNode>>();
+    for (const node of topology.values()) {
+      let set = nodesByFile.get(node.sourceFile);
+      if (!set) {
+        set = new Set<FootnoteNode>();
+        nodesByFile.set(node.sourceFile, set);
+      }
+      set.add(node);
+    }
+
+    const singleNoteFiles = new Map<string, FootnoteNode>();
+    for (const [filePath, nodeSet] of nodesByFile.entries()) {
+      if (FOOTNOTE_FILE_PATTERN.test(filePath) && nodeSet.size === 1) {
+        const [onlyNode] = Array.from(nodeSet);
+        singleNoteFiles.set(filePath, onlyNode);
+      }
+    }
+    return singleNoteFiles;
+  }
+
+  private isCitationMarkerLink(link: Element): boolean {
+    if (this.hasInlineNoterefContext(link)) {
+      return true;
+    }
+    if (link.querySelector('sup') !== null || link.closest('sup') !== null) {
+      return true;
+    }
+    const text = (link.textContent || '').replace(/\s+/g, ' ').trim();
+    return /^(?:\*+|†|‡|§|※|[\[\(]?\d{1,3}[\]\)]?)$/.test(text);
+  }
+
+  private resolveLinkFootnoteKey(
+    normalizedChapterFile: string,
+    link: Element,
+    topology: Map<string, FootnoteNode>,
+    singleNoteFiles?: Map<string, FootnoteNode>
+  ): string | null {
+    const rawHref = (link.getAttribute('href') || '').trim();
+    if (!rawHref || /^(https?:|mailto:|tel:|data:|javascript:)/i.test(rawHref)) {
+      return null;
+    }
+
+    const { filePath: targetFile, hash } = resolveRelativeEpubHref(normalizedChapterFile, rawHref);
+    if (!targetFile) {
+      return null;
+    }
+
+    if (FOOTNOTE_FILE_PATTERN.test(normalizedChapterFile) && targetFile !== normalizedChapterFile) {
+      return null;
+    }
+
+    if (hash) {
+      const sourceKey = `${targetFile}#${hash}`;
+      return topology.has(sourceKey) ? sourceKey : null;
+    }
+
+    if (singleNoteFiles && targetFile !== normalizedChapterFile) {
+      const singleNode = singleNoteFiles.get(targetFile);
+      if (singleNode && this.isCitationMarkerLink(link)) {
+        return singleNode.key;
+      }
+    }
+
+    return null;
+  }
+
   public internalizeChapterFootnotes(
     chapterHtml: string,
     chapterFileName: string,
     chapterIndex: number,
     topology: Map<string, FootnoteNode>,
-    cachedDoc?: Document
+    cachedDoc?: Document,
+    singleNoteFiles?: Map<string, FootnoteNode>
   ): ChapterFootnoteResolution {
     const normalizedChapterFile = normalizeEpubFilePath(chapterFileName);
     const internalizedFootnotes: Record<string, FootnoteNode> = {};
@@ -703,13 +873,7 @@ export class FootnoteResolver {
     const probeLinks = probeDoc.body?.querySelectorAll('a[href]');
     if (probeLinks && probeLinks.length > 0) {
       for (const link of Array.from(probeLinks)) {
-        const rawHref = link.getAttribute('href') || '';
-        if (!rawHref.includes('#')) continue;
-        const { filePath: targetFile, hash } = resolveRelativeEpubHref(
-          normalizedChapterFile,
-          rawHref
-        );
-        if (targetFile && hash && topology.has(`${targetFile}#${hash}`)) {
+        if (this.resolveLinkFootnoteKey(normalizedChapterFile, link, topology, singleNoteFiles)) {
           hasAnyFootnoteTarget = true;
           break;
         }
@@ -769,20 +933,14 @@ export class FootnoteResolver {
         continue;
       }
 
-      const rawHref = link.getAttribute('href') || '';
-      if (!rawHref.includes('#')) continue;
-
-      const { filePath: targetFile, hash } = resolveRelativeEpubHref(
+      const sourceKey = this.resolveLinkFootnoteKey(
         normalizedChapterFile,
-        rawHref
+        link,
+        topology,
+        singleNoteFiles
       );
-      if (!targetFile || !hash) continue;
+      if (!sourceKey) continue;
 
-      if (FOOTNOTE_FILE_PATTERN.test(normalizedChapterFile) && targetFile !== normalizedChapterFile) {
-        continue;
-      }
-
-      const sourceKey = `${targetFile}#${hash}`;
       const targetNode = topology.get(sourceKey);
       if (!targetNode) continue;
 
@@ -909,7 +1067,7 @@ export class FootnoteResolver {
     normalizedFiles: Record<string, string>,
     topology: Map<string, FootnoteNode>,
     extractedElementsByFile: Map<string, Set<Element>>,
-    incomingLinkTargets: Map<string, Set<string>>,
+    chapters: Record<string, ChapterFootnoteResolution>,
     docCache?: Map<string, Document>
   ): Set<string> {
     const footnoteSourceFiles = new Set<string>();
@@ -928,18 +1086,19 @@ export class FootnoteResolver {
     for (const [filePath, nodes] of notesByFile.entries()) {
       if (nodes.length === 0) continue;
 
-      let crossFileReferencedCount = 0;
+      const selfChapterIndex = chapters[filePath]?.chapterIndex;
+      let crossFileInternalizedCount = 0;
       for (const node of nodes) {
-        const refSources = incomingLinkTargets.get(node.key);
-        const hasExternalIncomingLink =
-          refSources !== undefined &&
-          Array.from(refSources).some((src) => src !== filePath);
-        if (hasExternalIncomingLink) {
-          crossFileReferencedCount++;
+        const hasExternalInternalization =
+          selfChapterIndex === undefined
+            ? node.referencedByChapters.length > 0
+            : node.referencedByChapters.some((idx) => idx !== selfChapterIndex);
+        if (hasExternalInternalization) {
+          crossFileInternalizedCount++;
         }
       }
 
-      if (crossFileReferencedCount === 0) {
+      if (crossFileInternalizedCount === 0) {
         continue;
       }
 
@@ -985,9 +1144,8 @@ export class FootnoteResolver {
         remainingText.length < 50;
 
       if (
-        (isDedicatedNoteFile && crossFileReferencedCount >= nodes.length * 0.5) ||
-        (isDedicatedNoteFile && remainingText.length < 80) ||
-        isHighDensityFootnoteFile
+        crossFileInternalizedCount >= nodes.length * 0.5 &&
+        (isDedicatedNoteFile || isHighDensityFootnoteFile)
       ) {
         footnoteSourceFiles.add(filePath);
       }

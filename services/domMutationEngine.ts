@@ -281,20 +281,20 @@ function detectHeadingWithLayer(
   }
 
   if (
-    /\b(part-title[a-z0-9]*|fm-title[a-z0-9]*|bm-title[a-z0-9]*|book-title|halftitle|half-title|chap-title[a-z0-9]*|chapter-title[a-z0-9]*|chapter-head|chapter-number|top-int\b|top\b|title1\b|h1\b)/i.test(
+    /\b(part-title[a-z0-9]*|partTitle[a-z0-9]*|partNumber[a-z0-9]*|fm-title[a-z0-9]*|bm-title[a-z0-9]*|book-title|bookTitle[a-z0-9]*|halftitle|half-title|halfTitle[a-z0-9]*|chap-title[a-z0-9]*|chapter-title[a-z0-9]*|chapterTitle[a-z0-9]*|chapter-head|chapter-number|chapterNumber[a-z0-9]*|top-int\b|top\b|title1\b|h1\b)/i.test(
       cls
     )
   ) {
     return { level: 1, layer: 'semantic-class', isHeadingLikeAnchor: true };
   }
   if (
-    /\b(sec1-title[a-z0-9]*|sec-title[a-z0-9]*|section-title|sub-title|subtitle\b|head\b|heading\b|title2\b|authorleft\b|h2\b)/i.test(
+    /\b(sec1-title[a-z0-9]*|sec-title[a-z0-9]*|section-title|sectionTitle[a-z0-9]*|sectionHead[a-z0-9]*|chapterHeadA\b|chapterSubtitle[a-z0-9]*|partSubtitle[a-z0-9]*|boxTitle\b|boxHeadA\b|sidebarHead\b|appendixHead\b|forewordHead\b|sub-title|subtitle\b|head\b|heading\b|title2\b|authorleft\b|h2\b)/i.test(
       cls
     )
   ) {
     return { level: 2, layer: 'semantic-class', isHeadingLikeAnchor: true };
   }
-  if (/\b(sec2-title[a-z0-9]*|sec3-title[a-z0-9]*|subhead\b|h3\b|h4\b)/i.test(cls)) {
+  if (/\b(sec2-title[a-z0-9]*|sec3-title[a-z0-9]*|chapterHead[BC]\b|boxHead[BC]\b|subhead\b|subHead[a-z0-9]*|h3\b|h4\b)/i.test(cls)) {
     return { level: 3, layer: 'semantic-class', isHeadingLikeAnchor: true };
   }
 
