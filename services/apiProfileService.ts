@@ -6,6 +6,7 @@ import {
   DecisionModelProfile,
   DecisionModelProfileStore,
   DecisionModelProvider,
+  ExportVersionOption,
   ReasoningEffort
 } from '../types';
 
@@ -15,6 +16,18 @@ export const DECISION_MODEL_PROFILES_STORAGE_KEY = 'translit_decision_model_prof
 export const DECISION_MODEL_STORAGE_KEY = 'translit_decision_model_config';
 export const DEFAULT_DECISION_MODEL_NAME = 'gemini-decision-2';
 export const DEFAULT_JEV_DECISION_MODEL_NAME = 'jev-latest';
+export const DEFAULT_EXPORT_VERSION_STORAGE_KEY = 'translit_default_export_version';
+export const DEFAULT_EXPORT_VERSION: ExportVersionOption = 'all_zip';
+
+const VALID_EXPORT_VERSIONS: ReadonlySet<ExportVersionOption> = new Set([
+  'weread_none',
+  'weread_source_first',
+  'weread_target_first',
+  'general_none',
+  'general_source_first',
+  'general_target_first',
+  'all_zip',
+]);
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -684,4 +697,38 @@ export const hasConfiguredDecisionModel = (
       config.apiKey.trim().length > 0 &&
       (typeof config.modelName === 'string' ? config.modelName : defaultModelName).trim().length > 0
   );
+};
+
+export const normalizeExportVersion = (val: unknown): ExportVersionOption => {
+  if (typeof val === 'string' && VALID_EXPORT_VERSIONS.has(val as ExportVersionOption)) {
+    return val as ExportVersionOption;
+  }
+  return DEFAULT_EXPORT_VERSION;
+};
+
+export const hasStoredDefaultExportVersion = (
+  storage: StorageLike | null = getDefaultStorage()
+): boolean => {
+  if (!storage) return false;
+  const raw = storage.getItem(DEFAULT_EXPORT_VERSION_STORAGE_KEY);
+  return typeof raw === 'string' && VALID_EXPORT_VERSIONS.has(raw as ExportVersionOption);
+};
+
+export const loadDefaultExportVersion = (
+  storage: StorageLike | null = getDefaultStorage()
+): ExportVersionOption => {
+  if (!storage) return DEFAULT_EXPORT_VERSION;
+  return normalizeExportVersion(storage.getItem(DEFAULT_EXPORT_VERSION_STORAGE_KEY));
+};
+
+export const saveDefaultExportVersion = (
+  version: ExportVersionOption,
+  storage: StorageLike | null = getDefaultStorage()
+): void => {
+  if (!storage) return;
+  try {
+    storage.setItem(DEFAULT_EXPORT_VERSION_STORAGE_KEY, normalizeExportVersion(version));
+  } catch (e) {
+    console.error('Failed to save default export version:', e);
+  }
 };

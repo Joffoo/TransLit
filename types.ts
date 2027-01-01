@@ -187,6 +187,7 @@ export interface AppConfig {
   smartSkip: boolean; // Toggle for skipping non-content pages
   enableGlossary: boolean; // Toggle for terminology system
   decisionModel?: DecisionModelConfig;
+  defaultExportVersion?: ExportVersionOption;
 }
 
 export interface ApiProfile {
@@ -205,3 +206,12 @@ export interface ApiProfileStore {
 }
 
 export type BilingualMode = 'none' | 'target_only' | 'source_first' | 'target_first';
+
+export type ExportVersionOption =
+  | 'weread_none'
+  | 'weread_source_first'
+  | 'weread_target_first'
+  | 'general_none'
+  | 'general_source_first'
+  | 'general_target_first'
+  | 'all_zip';

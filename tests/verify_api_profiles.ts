@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {
   API_PROFILES_STORAGE_KEY,
+  DEFAULT_EXPORT_VERSION,
+  DEFAULT_EXPORT_VERSION_STORAGE_KEY,
   LEGACY_API_CONFIG_STORAGE_KEY,
   StorageLike,
   createProfile,
@@ -8,13 +10,23 @@ import {
   duplicateProfile,
   getActiveProfile,
   getEffectiveApiConfig,
+  hasStoredDefaultExportVersion,
   hasValidApiProfileStore,
   loadApiProfileStore,
+  loadDefaultExportVersion,
+  normalizeExportVersion,
   saveApiProfileStore,
+  saveDefaultExportVersion,
   selectProfile,
   updateProfile,
   upsertActiveProfileFromFields,
 } from '../services/apiProfileService';
+import {
+  EXPORT_VARIANTS,
+  getExportVariantById,
+  getExportVersionLabel,
+} from '../services/bookTranslationSession';
+import { ExportVersionOption } from '../types';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & { data: Record<string, string> } {
   const data: Record<string, string> = { ...initial };
@@ -150,6 +162,68 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
   assert.equal(hasValidApiProfileStore(storage), true);
   const emptyLegacy = JSON.parse(storage.data[LEGACY_API_CONFIG_STORAGE_KEY]);
   assert.deepEqual(emptyLegacy, { baseUrl: '', apiKey: '', modelName: '' });
+}
+
+{
+  const storage = createMemoryStorage();
+  assert.equal(DEFAULT_EXPORT_VERSION, 'all_zip');
+  assert.equal(hasStoredDefaultExportVersion(storage), false);
+  assert.equal(loadDefaultExportVersion(storage), 'all_zip');
+
+  storage.setItem(DEFAULT_EXPORT_VERSION_STORAGE_KEY, 'invalid_option');
+  assert.equal(hasStoredDefaultExportVersion(storage), false);
+  assert.equal(loadDefaultExportVersion(storage), 'all_zip');
+  assert.equal(normalizeExportVersion(undefined), 'all_zip');
+  assert.equal(normalizeExportVersion('unknown'), 'all_zip');
+
+  const optionsToTest: ExportVersionOption[] = [
+    'weread_none',
+    'weread_source_first',
+    'weread_target_first',
+    'general_none',
+    'general_source_first',
+    'general_target_first',
+    'all_zip',
+  ];
+  for (const option of optionsToTest) {
+    saveDefaultExportVersion(option, storage);
+    assert.equal(hasStoredDefaultExportVersion(storage), true);
+    assert.equal(loadDefaultExportVersion(storage), option);
+  }
+
+  assert.equal(EXPORT_VARIANTS.length, 6);
+  assert.deepEqual(
+    {
+      id: getExportVariantById('weread_none').id,
+      mode: getExportVariantById('weread_none').mode,
+      wereadMode: getExportVariantById('weread_none').wereadMode,
+    },
+    { id: 'weread_none', mode: 'none', wereadMode: true }
+  );
+  assert.deepEqual(
+    {
+      id: getExportVariantById('weread_source_first').id,
+      mode: getExportVariantById('weread_source_first').mode,
+      wereadMode: getExportVariantById('weread_source_first').wereadMode,
+    },
+    { id: 'weread_source_first', mode: 'source_first', wereadMode: true }
+  );
+  assert.deepEqual(
+    {
+      id: getExportVariantById('general_target_first').id,
+      mode: getExportVariantById('general_target_first').mode,
+      wereadMode: getExportVariantById('general_target_first').wereadMode,
+    },
+    { id: 'general_target_first', mode: 'target_first', wereadMode: false }
+  );
+
+  assert.equal(getExportVersionLabel('weread_none'), '微信读书专版 · 纯译文版');
+  assert.equal(getExportVersionLabel('weread_source_first'), '微信读书专版 · 双语对照·原文在前');
+  assert.equal(getExportVersionLabel('weread_target_first'), '微信读书专版 · 双语对照·译文在前');
+  assert.equal(getExportVersionLabel('general_none'), '通用电子版 · 纯译文版');
+  assert.equal(getExportVersionLabel('general_source_first'), '通用电子版 · 双语对照·原文在前');
+  assert.equal(getExportVersionLabel('general_target_first'), '通用电子版 · 双语对照·译文在前');
+  assert.equal(getExportVersionLabel('all_zip'), '打包下载全 6 版本 (.zip)');
 }
 
 console.log('ALL apiProfileService tests passed!');

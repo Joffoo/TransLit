@@ -61,11 +61,16 @@ import {
 } from './services/translationQualityAudit';
 import { PersistenceService } from './services/persistenceService';
 import {
+  DEFAULT_EXPORT_VERSION,
   loadApiProfileStore,
   getActiveProfile,
+  hasStoredDefaultExportVersion,
   hasValidApiProfileStore,
   loadDecisionModelConfig,
+  loadDefaultExportVersion,
+  normalizeExportVersion,
   saveDecisionModelConfig,
+  saveDefaultExportVersion,
   hasConfiguredDecisionModel
 } from './services/apiProfileService';
 import { DecisionModelService } from './services/decisionModelService';
@@ -79,6 +84,8 @@ import {
   SOURCE_LANG_ZH_MAP,
   buildCleanedGlossaryEntries,
   detectChapterFallbacks,
+  getExportVariantById,
+  getExportVersionLabel,
   resolvePendingTermKeyRename,
   resolveTranslationChunkLength
 } from './services/bookTranslationSession';
@@ -127,7 +134,8 @@ const DEFAULT_CONFIG: AppConfig = {
   enableProofreading: false,
   useRecommendedPrompts: true,
   smartSkip: true,
-  enableGlossary: true
+  enableGlossary: true,
+  defaultExportVersion: DEFAULT_EXPORT_VERSION
 };
 
 const App: React.FC = () => {
@@ -304,6 +312,8 @@ const App: React.FC = () => {
         await persistenceService.current.init();
 
         const localDecisionModelConfig = loadDecisionModelConfig();
+        const localDefaultExportVersion = loadDefaultExportVersion();
+        const hasStoredExportPref = hasStoredDefaultExportVersion();
         const profileStore = loadApiProfileStore();
         const activeProfile = getActiveProfile(profileStore);
         const hasSavedProfilesStore = hasValidApiProfileStore();
@@ -404,7 +414,10 @@ const App: React.FC = () => {
             const mergedRestoredConfig = {
               ...session.config,
               ...localApiConfig,
-              decisionModel: localDecisionModelConfig
+              decisionModel: localDecisionModelConfig,
+              defaultExportVersion: hasStoredExportPref
+                ? localDefaultExportVersion
+                : normalizeExportVersion(session.config?.defaultExportVersion)
             };
             lastSavedConfigJsonRef.current = JSON.stringify(mergedRestoredConfig);
             bookSession.setConfig(mergedRestoredConfig);
@@ -450,7 +463,8 @@ const App: React.FC = () => {
             const merged = {
               ...prev,
               ...localApiConfig,
-              decisionModel: localDecisionModelConfig
+              decisionModel: localDecisionModelConfig,
+              defaultExportVersion: localDefaultExportVersion
             };
             lastSavedConfigJsonRef.current = JSON.stringify(merged);
             bookSession.setConfig(merged);
@@ -471,6 +485,11 @@ const App: React.FC = () => {
     if (!decisionModelInitDoneRef.current || !config.decisionModel) return;
     saveDecisionModelConfig(config.decisionModel);
   }, [config.decisionModel]);
+
+  useEffect(() => {
+    if (!decisionModelInitDoneRef.current || !config.defaultExportVersion) return;
+    saveDefaultExportVersion(normalizeExportVersion(config.defaultExportVersion));
+  }, [config.defaultExportVersion]);
 
   useEffect(() => {
     if (
@@ -1345,15 +1364,80 @@ const App: React.FC = () => {
   const rebuildEpub = async (chaptersList: Chapter[], sessionConfig: AppConfig, fileName: string) => {
     const bookSession = getSession();
     bookSession.setStatus(AppStatus.PACKAGING);
-    addLog('Recompiling EPUB...', 'process');
+    const exportVersion = normalizeExportVersion(sessionConfig.defaultExportVersion);
+
+    if (exportVersion === 'all_zip') {
+      addLog(`Recompiling all ${EXPORT_VARIANTS.length} EPUB variants...`, 'process');
+      setExportNotification({
+        type: 'process',
+        message: `正在编译并打包全版本合集 (0/${EXPORT_VARIANTS.length})，请稍候...`
+      });
+
+      try {
+        const ctx = await prepareEpubExportContext(
+          { kind: 'all' },
+          { chaptersList, sessionConfig, fileName }
+        );
+        const variantResults = await epubService.current.generateEpubVariantsFromBuffer(
+          ctx.chaptersToPack,
+          ctx.zipBuffer,
+          ctx.opfPath,
+          ctx.opfDir,
+          ctx.cssFiles,
+          ctx.baseName,
+          'Chinese (Simplified)',
+          undefined,
+          ctx.excludeFileNames,
+          EXPORT_VARIANTS.map((v) => ({
+            mode: v.mode,
+            wereadMode: v.wereadMode,
+            suffix: v.suffix
+          })),
+          bookSession.getBookMetadata().bookStyleRoles
+        );
+
+        const bundleInput: Record<string, [Uint8Array, { level: 0 }]> = {};
+        for (const item of variantResults) {
+          const epubFileName = `${ctx.baseName}${item.suffix}.epub`;
+          bundleInput[epubFileName] = [item.data, { level: 0 }];
+        }
+        const bundleBytes = zipSync(bundleInput, { level: 0 });
+        const zipBlob = new Blob([bundleBytes.slice()], { type: 'application/zip' });
+
+        const downloadFileName = `${ctx.baseName}【TransLit-全版本合集】.zip`;
+        const { success: triggered, url } = triggerFileDownload(zipBlob, downloadFileName);
+        bookSession.setStatus(AppStatus.COMPLETED);
+        addLog(`合集导出成功：${downloadFileName}`, 'success');
+        if (triggered) {
+          setExportNotification({
+            type: 'success',
+            message: `《${downloadFileName}》导出成功，已包含全部 ${EXPORT_VARIANTS.length} 个版本！`,
+            downloadUrl: url,
+            fileName: downloadFileName
+          });
+        }
+        await saveSessionState(AppStatus.COMPLETED);
+      } catch (e: any) {
+        addLog(`Packaging failed: ${e instanceof Error ? e.message : 'Unknown error'}`, 'error');
+        bookSession.setStatus(AppStatus.ERROR);
+        setExportNotification({
+          type: 'error',
+          message: `导出失败：${e?.message || '未知错误'}`
+        });
+      }
+      return;
+    }
+
+    const variant = getExportVariantById(exportVersion);
+    addLog(`Recompiling EPUB (${variant.editionLabel}·${variant.label})...`, 'process');
     setExportNotification({
       type: 'process',
-      message: '正在编译并生成 EPUB 电子书...'
+      message: `正在编译并导出《${variant.editionLabel}·${variant.label}》，请稍候...`
     });
 
     try {
       const ctx = await prepareEpubExportContext(
-        { kind: 'single', mode: 'none', wereadMode: true },
+        { kind: 'single', mode: variant.mode, wereadMode: variant.wereadMode },
         { chaptersList, sessionConfig, fileName }
       );
       const blob = await epubService.current.generateEpubFromBuffer(
@@ -1366,12 +1450,12 @@ const App: React.FC = () => {
         'Chinese (Simplified)',
         undefined,
         ctx.excludeFileNames,
-        'none',
-        true,
+        variant.mode,
+        variant.wereadMode,
         bookSession.getBookMetadata().bookStyleRoles
       );
 
-      const downloadFileName = `${ctx.baseName}【TransLit-微信专版】.epub`;
+      const downloadFileName = `${ctx.baseName}${variant.suffix}.epub`;
       const { success: triggered, url } = triggerFileDownload(blob, downloadFileName);
       bookSession.setStatus(AppStatus.COMPLETED);
       addLog(`EPUB 导出成功：${downloadFileName}`, 'success');
@@ -1615,7 +1699,7 @@ const App: React.FC = () => {
       }
 
       if (currentFile) {
-        await rebuildEpub(bookSession.getChapters(), config, currentFile.name);
+        await rebuildEpub(bookSession.getChapters(), bookSession.getConfig(), currentFile.name);
       } else {
         addLog('Missing file context for packaging.', 'error');
         bookSession.setStatus(AppStatus.ERROR);
@@ -1669,10 +1753,19 @@ const App: React.FC = () => {
     return '开始处理';
   };
 
+  const handleDefaultDownload = () => {
+    const exportVersion = normalizeExportVersion(config.defaultExportVersion);
+    if (exportVersion === 'all_zip') {
+      return handleDownloadAllZip();
+    }
+    const variant = getExportVariantById(exportVersion);
+    return handleDownloadWithMode(variant.mode, variant.wereadMode);
+  };
+
   const handleMainActionClick = () => {
     const text = getActionText();
     if (text === '重新导出') {
-      handleDownloadAllZip();
+      handleDefaultDownload();
     } else {
       startProcessing(text.includes('重试') ? 'retry' : 'normal');
     }
@@ -1746,6 +1839,8 @@ const App: React.FC = () => {
 
   const actionText = getActionText();
   const isReadyToExport = actionText === '重新导出';
+  const activeDefaultExportVersion = normalizeExportVersion(config.defaultExportVersion);
+  const defaultExportLabel = getExportVersionLabel(activeDefaultExportVersion);
 
   const renderExportDropdownMenu = () =>
     isDownloadDropdownOpen && (
@@ -1770,9 +1865,14 @@ const App: React.FC = () => {
                   key={`${variant.wereadMode}-${variant.mode}`}
                   type="button"
                   onClick={() => handleDownloadWithMode(variant.mode, variant.wereadMode)}
-                  className="w-full text-left px-4 py-2 hover:bg-[#F5F5F5] transition-colors text-[#0A0A0A]"
+                  className="w-full text-left px-4 py-2 hover:bg-[#F5F5F5] transition-colors text-[#0A0A0A] flex items-center justify-between gap-2"
                 >
-                  {variant.label}
+                  <span>{variant.label}</span>
+                  {activeDefaultExportVersion === variant.id && (
+                    <span className="text-[10px] font-medium px-1.5 py-0.5 bg-[#0A0A0A] text-white leading-none shrink-0">
+                      默认
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -1782,10 +1882,17 @@ const App: React.FC = () => {
           <button
             type="button"
             onClick={handleDownloadAllZip}
-            className="w-full text-left px-4 py-2.5 hover:bg-[#F5F5F5] transition-colors font-medium text-[#0A0A0A] flex items-center justify-between"
+            className="w-full text-left px-4 py-2.5 hover:bg-[#F5F5F5] transition-colors font-medium text-[#0A0A0A] flex items-center justify-between gap-2"
           >
             <span>打包下载全 6 版本 (.zip)</span>
-            <Download className="w-3.5 h-3.5 text-[#595959]" />
+            <span className="inline-flex items-center gap-1.5 shrink-0">
+              {activeDefaultExportVersion === 'all_zip' && (
+                <span className="text-[10px] font-medium px-1.5 py-0.5 bg-[#0A0A0A] text-white leading-none">
+                  默认
+                </span>
+              )}
+              <Download className="w-3.5 h-3.5 text-[#595959]" />
+            </span>
           </button>
         </div>
       </div>
@@ -1964,7 +2071,8 @@ const App: React.FC = () => {
                     <div className="inline-flex h-9 bg-[#0A0A0A] divide-x divide-[#FFFFFF]/20">
                       <button
                         type="button"
-                        onClick={handleDownloadAllZip}
+                        onClick={handleDefaultDownload}
+                        title={`默认下载：${defaultExportLabel}`}
                         className="h-full px-4 bg-[#0A0A0A] hover:bg-[#262626] text-white text-xs font-medium tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />

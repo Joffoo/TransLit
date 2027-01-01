@@ -20,10 +20,12 @@ import {
   DecisionModelConfig,
   DecisionModelProfileStore,
   DecisionModelProvider,
+  ExportVersionOption,
   ReasoningEffort
 } from '../types';
 import { AiService } from '../services/geminiService';
 import { LanguageDetectionSource } from '../services/languageDetectionService';
+import { EXPORT_VARIANTS } from '../services/bookTranslationSession';
 import {
   DEFAULT_DECISION_BASE_URL,
   DEFAULT_DECISION_MODEL,
@@ -50,8 +52,10 @@ import {
   hasValidDecisionModelProfileStore,
   loadApiProfileStore,
   loadDecisionModelProfileStore,
+  normalizeExportVersion,
   saveApiProfileStore,
   saveDecisionModelProfileStore,
+  saveDefaultExportVersion,
   selectDecisionProfile,
   selectProfile,
   updateDecisionProfile,
@@ -364,8 +368,10 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
   };
 
   const handleChange = (field: keyof AppConfig, value: any) => {
+    const normalizedValue =
+      field === 'defaultExportVersion' ? normalizeExportVersion(value) : value;
     setConfig((prev) => {
-      const next = { ...prev, [field]: value };
+      const next = { ...prev, [field]: normalizedValue };
       if (field === 'enableProofreading' && value === true) {
         next.useRecommendedPrompts = false;
       } else if (field === 'useRecommendedPrompts' && value === true) {
@@ -373,6 +379,9 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
       }
       return next;
     });
+    if (field === 'defaultExportVersion') {
+      saveDefaultExportVersion(normalizedValue as ExportVersionOption);
+    }
     if (field === 'baseUrl' || field === 'apiKey' || field === 'modelName' || field === 'reasoningEffort') {
       const profileVal =
         field === 'reasoningEffort' && (value === 'default' || !value) ? undefined : value;
@@ -1514,6 +1523,45 @@ const SettingsPanel: React.FC<SettingsPanelProps> = ({
                   className="w-4 h-4 accent-[#0A0A0A] shrink-0"
                 />
               </label>
+            </section>
+
+            <section className="space-y-2.5 border-t border-[#E5E5E5] pt-5">
+              <label className="block font-semibold text-[#0A0A0A]">默认下载版本</label>
+              <div className="relative">
+                <select
+                  aria-label="选择默认下载版本"
+                  value={normalizeExportVersion(config.defaultExportVersion)}
+                  onChange={(e) =>
+                    handleChange('defaultExportVersion', e.target.value as ExportVersionOption)
+                  }
+                  disabled={disabled}
+                  className={`w-full appearance-none pl-3.5 pr-8 py-2.5 text-xs border border-[#BDBDBD] focus:border-[#0A0A0A] outline-none text-[#0A0A0A] bg-white cursor-pointer transition-colors ${
+                    disabled ? 'opacity-60 cursor-not-allowed' : ''
+                  }`}
+                >
+                  <optgroup label="微信读书专版（推荐）">
+                    {EXPORT_VARIANTS.filter((v) => v.wereadMode).map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.editionLabel} · {v.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="通用电子版">
+                    {EXPORT_VARIANTS.filter((v) => !v.wereadMode).map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.editionLabel} · {v.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="全版本合集">
+                    <option value="all_zip">打包下载全 6 版本 (.zip)</option>
+                  </optgroup>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-[#0A0A0A] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+              </div>
+              <p className="text-[11px] text-[#595959] leading-relaxed">
+                翻译完成自动导出及点击顶部「导出电子书」时将默认下载此版本。
+              </p>
             </section>
 
             {/* Book Context */}

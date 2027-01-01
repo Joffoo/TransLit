@@ -5,6 +5,7 @@ import {
   BilingualMode,
   BookStyleRoleMap,
   Chapter,
+  ExportVersionOption,
   FootnoteNode,
   ProcessingLog,
   SessionState,
@@ -96,19 +97,32 @@ export const SOURCE_LANG_ZH_MAP: Record<string, string> = {
 };
 
 export const EXPORT_VARIANTS: Array<{
+  id: Exclude<ExportVersionOption, 'all_zip'>;
   mode: BilingualMode;
   wereadMode: boolean;
   label: string;
   editionLabel: string;
   suffix: string;
 }> = [
-  { mode: 'none', wereadMode: true, label: '纯译文版', editionLabel: '微信读书专版', suffix: '【TransLit-微信专版】' },
-  { mode: 'source_first', wereadMode: true, label: '双语对照·原文在前', editionLabel: '微信读书专版', suffix: '【TransLit-双语-原文在前-微信专版】' },
-  { mode: 'target_first', wereadMode: true, label: '双语对照·译文在前', editionLabel: '微信读书专版', suffix: '【TransLit-双语-译文在前-微信专版】' },
-  { mode: 'none', wereadMode: false, label: '纯译文版', editionLabel: '通用电子版', suffix: '【TransLit-通用电子版】' },
-  { mode: 'source_first', wereadMode: false, label: '双语对照·原文在前', editionLabel: '通用电子版', suffix: '【TransLit-双语-原文在前】' },
-  { mode: 'target_first', wereadMode: false, label: '双语对照·译文在前', editionLabel: '通用电子版', suffix: '【TransLit-双语-译文在前】' }
+  { id: 'weread_none', mode: 'none', wereadMode: true, label: '纯译文版', editionLabel: '微信读书专版', suffix: '【TransLit-微信专版】' },
+  { id: 'weread_source_first', mode: 'source_first', wereadMode: true, label: '双语对照·原文在前', editionLabel: '微信读书专版', suffix: '【TransLit-双语-原文在前-微信专版】' },
+  { id: 'weread_target_first', mode: 'target_first', wereadMode: true, label: '双语对照·译文在前', editionLabel: '微信读书专版', suffix: '【TransLit-双语-译文在前-微信专版】' },
+  { id: 'general_none', mode: 'none', wereadMode: false, label: '纯译文版', editionLabel: '通用电子版', suffix: '【TransLit-通用电子版】' },
+  { id: 'general_source_first', mode: 'source_first', wereadMode: false, label: '双语对照·原文在前', editionLabel: '通用电子版', suffix: '【TransLit-双语-原文在前】' },
+  { id: 'general_target_first', mode: 'target_first', wereadMode: false, label: '双语对照·译文在前', editionLabel: '通用电子版', suffix: '【TransLit-双语-译文在前】' }
 ];
+
+export function getExportVariantById(id: Exclude<ExportVersionOption, 'all_zip'>) {
+  return EXPORT_VARIANTS.find((v) => v.id === id) || EXPORT_VARIANTS[0];
+}
+
+export function getExportVersionLabel(version: ExportVersionOption): string {
+  if (version === 'all_zip') {
+    return '打包下载全 6 版本 (.zip)';
+  }
+  const variant = getExportVariantById(version);
+  return `${variant.editionLabel} · ${variant.label}`;
+}
 
 export function formatUsageTag(usage?: TokenUsage): string {
   if (!usage) return '';
